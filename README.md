@@ -21,8 +21,9 @@ nothing derived from the game is ever committed.
   FXAA, and a **film grain** slider.
 - **Picture settings**: brightness, contrast, gamma and colour (saturation), in the launcher
   (Picture) and F1 > Graphics.
-- **Controllers**: Xbox, PlayStation 4/5 (USB or Bluetooth), Switch Pro and others, up
-  to four, with rumble.
+- **Controllers**: Xbox, PlayStation 4/5 (USB or Bluetooth), Switch Pro and others, with
+  rumble. Every connected controller plays as Rubi (the one used last), so handhelds such as
+  the ROG Ally and Steam Deck work without a sign-in prompt.
 - **Keyboard and mouse**: WASD movement and mouse aim, with on-screen button prompts
   that show your keys and mouse buttons (or Xbox / PlayStation symbols with a controller).
 - **Five languages** (English, German, French, Spanish, Italian; text and speech), chosen
@@ -33,7 +34,10 @@ nothing derived from the game is ever committed.
 - **Shader cache**, built in the background so the game starts straight away; shader
   compilation stutter only happens once.
 - **Settings picked for your graphics card** on the first start.
-- An in-game settings overlay (**F1**) and a **launcher** with settings and a Play button.
+- An in-game settings overlay (**F1**) and a **launcher** with settings and a Play button,
+  both in a grindhouse look (black, mustard yellow and blood red).
+- **Handheld preset** (launcher and F1): one click for handheld PCs such as the ROG Ally
+  (720p upscaled with AMD FSR, FXAA, 40 FPS, shaders built before play).
 - **Photo mode** (F5): freeze the game, hide the HUD and fly a free camera; **F12** screenshots.
 - **Your own music**: a playlist from a folder (MP3, M4A, FLAC, WAV, WMA) instead of the
   game's music, either a new song whenever the game's music starts or all the time; media keys
