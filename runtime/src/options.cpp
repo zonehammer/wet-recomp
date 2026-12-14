@@ -380,6 +380,23 @@ namespace wet::options
     int RunningResolutionScale() { return s_scaleRunning; }
     void SetResolutionScale(int scale) { s_scale = Clamp(scale, 1, 3); Save(); }
 
+    // Handheld PCs (Ryzen Z1 Extreme class): 720p upscaled with AMD FSR, FXAA,
+    // 40 FPS, shaders built before play. The resolution takes effect at the next start.
+    void ApplyHandheldPreset()
+    {
+        s_scale = 1;
+        s_aa = 1;
+        s_filter = 2;
+        s_fps = 40;
+        s_shaderCache = 1;
+        s_asyncShaders = 1;
+        s_shaderPreload = 1;
+        s_gpuWait = 1;
+        ApplyFps();
+        Save();
+        Log("Options: handheld preset");
+    }
+
     int Antialiasing() { return s_aa; }
     void SetAntialiasing(int v) { s_aa = Clamp(v, 0, 3); Save(); }
     int Filter() { return s_filter; }

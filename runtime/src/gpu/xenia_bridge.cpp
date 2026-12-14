@@ -803,15 +803,18 @@ namespace
             st.ItemInnerSpacing = ImVec2(6, 4);
             st.WindowTitleAlign = ImVec2(0.0f, 0.5f);
             ImVec4* c = st.Colors;
-            const ImVec4 bg(0.075f, 0.08f, 0.095f, 0.97f), panel(0.13f, 0.14f, 0.16f, 1.0f),
-                panelHi(0.19f, 0.2f, 0.23f, 1.0f), accent(0.78f, 0.16f, 0.17f, 1.0f), accentHi(0.9f, 0.24f, 0.24f, 1.0f),
-                text(0.92f, 0.92f, 0.93f, 1.0f), dim(0.56f, 0.58f, 0.62f, 1.0f);
+            // The launcher's palette (launcher/theme.h, "Grindhouse Reel"): scratched black, mustard yellow, blood red.
+            auto rgb = [](int r, int g, int b, float a) { return ImVec4(r / 255.0f, g / 255.0f, b / 255.0f, a); };
+            const ImVec4 bg = rgb(14, 12, 10, 0.97f), panel = rgb(34, 28, 23, 1.0f), panelHi = rgb(52, 42, 33, 1.0f),
+                         accent = rgb(224, 176, 33, 1.0f), accentHi = rgb(246, 206, 92, 1.0f),
+                         primary = rgb(200, 38, 28, 1.0f),
+                         text = rgb(239, 230, 216, 1.0f), dim = rgb(168, 154, 134, 1.0f);
             c[ImGuiCol_Text] = text;
             c[ImGuiCol_TextDisabled] = dim;
             c[ImGuiCol_WindowBg] = bg;
             c[ImGuiCol_ChildBg] = ImVec4(0, 0, 0, 0);
-            c[ImGuiCol_PopupBg] = ImVec4(0.1f, 0.105f, 0.12f, 0.98f);
-            c[ImGuiCol_Border] = ImVec4(1, 1, 1, 0.08f);
+            c[ImGuiCol_PopupBg] = rgb(14, 12, 10, 0.98f);
+            c[ImGuiCol_Border] = rgb(74, 58, 42, 0.9f);
             c[ImGuiCol_FrameBg] = panel;
             c[ImGuiCol_FrameBgHovered] = panelHi;
             c[ImGuiCol_FrameBgActive] = panelHi;
@@ -823,16 +826,16 @@ namespace
             c[ImGuiCol_SliderGrabActive] = accentHi;
             c[ImGuiCol_Button] = panel;
             c[ImGuiCol_ButtonHovered] = panelHi;
-            c[ImGuiCol_ButtonActive] = accent;
+            c[ImGuiCol_ButtonActive] = primary;
             c[ImGuiCol_Header] = panel;
             c[ImGuiCol_HeaderHovered] = panelHi;
-            c[ImGuiCol_HeaderActive] = accent;
-            c[ImGuiCol_Separator] = ImVec4(1, 1, 1, 0.08f);
+            c[ImGuiCol_HeaderActive] = primary;
+            c[ImGuiCol_Separator] = rgb(74, 58, 42, 0.6f);
             c[ImGuiCol_Tab] = ImVec4(0, 0, 0, 0);
             c[ImGuiCol_TabHovered] = panelHi;
-            c[ImGuiCol_TabActive] = accent;
+            c[ImGuiCol_TabActive] = primary;
             c[ImGuiCol_TabUnfocused] = ImVec4(0, 0, 0, 0);
-            c[ImGuiCol_TabUnfocusedActive] = accent;
+            c[ImGuiCol_TabUnfocusedActive] = primary;
             c[ImGuiCol_PlotHistogram] = accent;
             c[ImGuiCol_ScrollbarBg] = ImVec4(0, 0, 0, 0);
             c[ImGuiCol_ScrollbarGrab] = panel;
@@ -1157,29 +1160,29 @@ namespace
                 return;
             {
                 // Choices, then "Custom" with a slider for any other rate.
-                static const int kRates[] = { 30, 60, 120, 144, 165, 240, 360 };
+                static const int kRates[] = { 30, 40, 60, 120, 144, 165, 240, 360 };
                 int fps = wet::options::ConfiguredFps();
                 char monitor[40];
                 std::snprintf(monitor, sizeof(monitor), "Match monitor (%d Hz)", wet::options::MonitorRefreshRate());
-                const char* names[] = { monitor, "30 (original)", "60", "120", "144", "165", "240", "360", "Custom" };
+                const char* names[] = { monitor, "30 (original)", "40 (handheld)", "60", "120", "144", "165", "240", "360", "Custom" };
                 static bool custom = false;
-                int index = 8;
+                int index = 9;
                 if (fps == 0)
                     index = 0;
-                for (int i = 0; i < 7; i++)
+                for (int i = 0; i < 8; i++)
                     if (fps == kRates[i])
                         index = i + 1;
                 if (custom)
-                    index = 8;
-                if (RowCombo("Frame rate", &index, names, 9, "The game's own speed is 30 FPS; higher rates keep game time correct."))
+                    index = 9;
+                if (RowCombo("Frame rate", &index, names, 10, "The game's own speed is 30 FPS; higher rates keep game time correct."))
                 {
-                    custom = index == 8;
+                    custom = index == 9;
                     if (index == 0)
                         wet::options::SetFps(0);
-                    else if (index <= 7)
+                    else if (index <= 8)
                         wet::options::SetFps(kRates[index - 1]);
                 }
-                if (index == 8)
+                if (index == 9)
                 {
                     int rate = fps ? fps : wet::options::MonitorRefreshRate(), pick = rate;
                     Row("Custom rate");
@@ -1294,6 +1297,25 @@ namespace
             ImGui::Spacing();
             ImGui::AlignTextToFramePadding();
             ImGui::TextDisabled("Saved automatically  \xC2\xB7  F1 closes");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Handheld preset"))
+                ImGui::OpenPopup("Use the handheld preset?");
+            if (ImGui::BeginPopupModal("Use the handheld preset?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+            {
+                ImGui::TextUnformatted("For handheld PCs (Ryzen Z1 Extreme and similar):");
+                ImGui::TextDisabled("720p upscaled with AMD FSR, FXAA, 40 FPS, shaders built before play.");
+                ImGui::TextDisabled("The resolution changes at the next start.");
+                ImGui::Spacing();
+                if (ImGui::Button("Apply"))
+                {
+                    wet::options::ApplyHandheldPreset();
+                    ImGui::CloseCurrentPopup();
+                }
+                ImGui::SameLine();
+                if (ImGui::Button("Cancel"))
+                    ImGui::CloseCurrentPopup();
+                ImGui::EndPopup();
+            }
             float quitWidth = ImGui::CalcTextSize("Quit to desktop").x + ImGui::GetStyle().FramePadding.x * 2;
             ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - quitWidth);
             ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.12f, 0.13f, 1.0f));

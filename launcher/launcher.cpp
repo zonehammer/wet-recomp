@@ -9,6 +9,7 @@
 #include "keybinds.h"
 #include "gpu_info.h"
 #include "maintenance.h"
+#include "theme.h"
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
@@ -114,7 +115,7 @@ namespace
         kFilter, kSharpness, kSharpnessValue, kAntialiasing, kGrain, kGrainValue, kFov, kFovValue, kWidescreen,
         kMouseAim, kSensitivity, kSensitivityValue, kInvertY, kVibration,
         kShaderCache, kVideoMode, kPopups, kSkipIntro, kAniso, kSaveBackups, kMusicMode, kMusicVolume, kMusicVolumeValue, kMusicShuffle, kMusicFolder, kMusicFolderText, kMusicOpen, kOutfit, kHair, kBrightness, kBrightnessValue, kContrast, kContrastValue, kGamma, kGammaValue, kSaturation, kSaturationValue, kAsyncShaders, kShaderPreload, kMotionBlur, kDepthOfField, kCameraShake, kLanguage,
-        kStatus, kPlay, kSaves, kClearShaders, kKeyboard,
+        kStatus, kPlay, kSaves, kClearShaders, kKeyboard, kHandheld,
         kVsync, kHideBorders, kWideHud, kCheckUpdates, kReportBug, kUpdateText, kPrompts,
         kMonitor, kPadTest, kAchievements,
         kMenuOpenSaves = 500, kMenuBackup, kMenuImportZip, kMenuImportFolder, kMenuClearShaders, kMenuFreeSpace,
@@ -130,7 +131,7 @@ namespace
     Ini s_ini;
 
     // 0 = match the monitor; a rate from wet.ini that isn't listed gets its own item.
-    std::vector<int> s_fpsValues = { 30, 60, 120, 144, 165, 240, 360, 0 };
+    std::vector<int> s_fpsValues = { 30, 40, 60, 120, 144, 165, 240, 360, 0 };
 
     int S(int v) { return int(v * s_scale + 0.5); }
 
@@ -152,6 +153,7 @@ namespace
         HWND h_ = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), s_parent,
                                   reinterpret_cast<HMENU>(intptr_t(id)), GetModuleHandleW(nullptr), nullptr);
         SendMessageW(h_, WM_SETFONT, WPARAM(s_font), TRUE);
+        wet::theme::Style(h_);
         return h_;
     }
 
@@ -254,8 +256,21 @@ namespace
             }
             break;
         case WM_CTLCOLORSTATIC:
-            SetBkMode(HDC(wp), TRANSPARENT);
-            return LRESULT(GetSysColorBrush(COLOR_WINDOW));
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLORLISTBOX:
+        case WM_CTLCOLOREDIT:
+        {
+            LRESULT r = 0;
+            wet::theme::CtlColor(msg, wp, lp, r);
+            return r;
+        }
+        case WM_NOTIFY:
+        {
+            LRESULT r = 0;
+            if (wet::theme::Notify(lp, r))
+                return r;
+            break;
+        }
         case WM_CLOSE:
             CloseKeys();
             return 0;
@@ -278,6 +293,7 @@ namespace
         s_keysWindow = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WetLauncherKeys", L"Keyboard and mouse bindings", style,
                                        (owner.left + owner.right - w) / 2, (owner.top + owner.bottom - h) / 2, w, h,
                                        s_window, nullptr, GetModuleHandleW(nullptr), nullptr);
+        wet::theme::DarkTitleBar(s_keysWindow);
         s_parent = s_keysWindow;
         for (int i = 0; i < wet::keybinds::kActionCount; i++)
         {
@@ -397,7 +413,14 @@ namespace
         UpdateValueLabel(id, labelId, suffix);
     }
 
-    void Group(const wchar_t* title, int x, int y, int w, int h) { Make(L"BUTTON", title, BS_GROUPBOX, x, y, w, h, 0); }
+    // A section: a panel with an accent heading, painted by the window (theme.h).
+    void Group(const wchar_t* title, int x, int y, int w, int h)
+    {
+        if (y >= 176)
+            y += kEffectsRow;   // as Make() moves the controls below
+        y += s_bannerHeight;
+        wet::theme::AddSection(s_window, RECT{ S(x), S(y), S(x + w), S(y + h) }, title);
+    }
 
     // game/extracted above the launcher's folder (as WetRecomp.exe looks for it).
     fs::path FindGame()
@@ -541,6 +564,7 @@ namespace
             SelectObject(mem, old);
             DeleteDC(mem);
         }
+        wet::theme::PaintSections(hwnd, dc, s_font, s_scale);
         EndPaint(hwnd, &ps);
     }
 
@@ -1197,6 +1221,7 @@ namespace
         s_toolWindow = CreateWindowExW(0, cls, title, style, (owner.left + owner.right - ww) / 2,
                                        (owner.top + owner.bottom - hh) / 2, ww, hh, s_window, nullptr,
                                        GetModuleHandleW(nullptr), nullptr);
+        wet::theme::DarkTitleBar(s_toolWindow);
         return s_toolWindow;
     }
 
@@ -1268,6 +1293,7 @@ namespace
         HWND w = OpenTool(L"WetLauncherTool", title, 640, 420);
         HWND list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_NOSORTHEADER,
                                     S(8), S(8), S(624), S(404), w, nullptr, GetModuleHandleW(nullptr), nullptr);
+        wet::theme::Style(list);
         SendMessageW(list, WM_SETFONT, WPARAM(s_font), TRUE);
         ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT);
         const struct { const wchar_t* name; int width; } cols[] = {
@@ -1382,8 +1408,21 @@ namespace
             }
             return 0;
         case WM_CTLCOLORSTATIC:
-            SetBkMode(HDC(wp), TRANSPARENT);
-            return LRESULT(GetSysColorBrush(COLOR_WINDOW));
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLORLISTBOX:
+        case WM_CTLCOLOREDIT:
+        {
+            LRESULT r = 0;
+            wet::theme::CtlColor(msg, wp, lp, r);
+            return r;
+        }
+        case WM_NOTIFY:
+        {
+            LRESULT r = 0;
+            if (wet::theme::Notify(lp, r))
+                return r;
+            break;
+        }
         case WM_DESTROY:
             KillTimer(hwnd, kPadTimer);
             if (hwnd == s_toolWindow) s_toolWindow = nullptr;
@@ -1419,7 +1458,7 @@ namespace
             if (s_fpsValues[i] == fps)
                 fpsIndex = int(i);
         HWND fpsCombo = Combo(kFps, 140, 28, 186,
-                              { L"30 (original)", L"60", L"120", L"144", L"165", L"240", L"360", L"Match monitor" }, 0);
+                              { L"30 (original)", L"40 (handheld)", L"60", L"120", L"144", L"165", L"240", L"360", L"Match monitor" }, 0);
         if (fpsIndex < 0)
         {
             // A custom rate from wet.ini: keep it as its own choice.
@@ -1540,8 +1579,9 @@ namespace
         Label(L"Colour", 362, 566, 56);
         Slider(kSaturation, kSaturationValue, 420, 564, 200, 0, 200, clampIni("saturation", 100, 0, 200), L"%");
 
-        Make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS, 12, 602, 540, 18, kStatus);
-        Make(L"BUTTON", L"Play", BS_DEFPUSHBUTTON | WS_TABSTOP, 570, 596, 110, 32, kPlay);
+        wet::theme::SetDim(Make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS, 12, 602, 400, 18, kStatus));
+        Make(L"BUTTON", L"Handheld preset", BS_PUSHBUTTON | WS_TABSTOP, 420, 596, 140, 32, kHandheld);
+        wet::theme::SetPrimary(Make(L"BUTTON", L"PLAY", BS_DEFPUSHBUTTON | WS_TABSTOP, 570, 596, 110, 32, kPlay));
         UpdateStatus();
     }
 
@@ -1564,6 +1604,23 @@ namespace
             switch (LOWORD(wp))
             {
             case kPlay: Play(); return 0;
+            case kHandheld:
+                // Handheld PCs (Ryzen Z1 Extreme class): 720p + FSR, FXAA, 40 FPS, shaders built first.
+                SendMessageW(Item(kResolution), CB_SETCURSEL, 0, 0);
+                SendMessageW(Item(kFilter), CB_SETCURSEL, 2, 0);
+                SendMessageW(Item(kAntialiasing), CB_SETCURSEL, 1, 0);
+                for (size_t i = 0; i < s_fpsValues.size(); i++)
+                    if (s_fpsValues[i] == 40)
+                        SendMessageW(Item(kFps), CB_SETCURSEL, WPARAM(i), 0);
+                SendMessageW(Item(kAsyncShaders), BM_SETCHECK, BST_CHECKED, 0);
+                SendMessageW(Item(kShaderPreload), BM_SETCHECK, BST_CHECKED, 0);
+                SendMessageW(Item(kShaderCache), BM_SETCHECK, BST_CHECKED, 0);
+                s_ini.Set("gpu_wait", 1);
+                SaveSettings();
+                MessageBoxW(s_window, L"Handheld settings applied: 720p upscaled with AMD FSR, FXAA, 40 FPS, "
+                            L"shaders built before play.",
+                            L"Handheld preset", MB_OK | MB_ICONINFORMATION);
+                return 0;
             case kMusicFolder: ChooseMusicFolder(); return 0;
             case kMusicOpen:
             {
@@ -1603,8 +1660,21 @@ namespace
             }
             break;
         case WM_CTLCOLORSTATIC:
-            SetBkMode(HDC(wp), TRANSPARENT);
-            return LRESULT(GetSysColorBrush(COLOR_WINDOW));
+        case WM_CTLCOLORBTN:
+        case WM_CTLCOLORLISTBOX:
+        case WM_CTLCOLOREDIT:
+        {
+            LRESULT r = 0;
+            wet::theme::CtlColor(msg, wp, lp, r);
+            return r;
+        }
+        case WM_NOTIFY:
+        {
+            LRESULT r = 0;
+            if (wet::theme::Notify(lp, r))
+                return r;
+            break;
+        }
         case WM_PAINT:
             PaintBanner(hwnd);
             return 0;
@@ -1668,7 +1738,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
     wc.lpfnWndProc = WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    wc.hbrBackground = wet::theme::BgBrush();
     wc.lpszClassName = L"WetLauncher";
     wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
     RegisterClassExW(&wc);
@@ -1703,6 +1773,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
     s_window = CreateWindowExW(0, wc.lpszClassName, title.c_str(), style,
                                (GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h,
                                nullptr, nullptr, instance, nullptr);
+    wet::theme::DarkTitleBar(s_window);
     s_parent = s_window;
     BuildControls();
     if (!firstStartNote.empty())
