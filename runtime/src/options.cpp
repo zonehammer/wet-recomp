@@ -81,9 +81,12 @@ namespace wet::options
         int CurrentFps();
         void ApplyFps()
         {
-            // Above 60 the guest's vblank runs faster too (one present per vblank).
+            // Above 30 the game presents on every vblank (WetPresentIntervalHook), so
+            // the guest's vblank runs at the frame rate: 40 FPS (handheld) and any
+            // rate from 31 to 59 too, not only above 60. At 30 it is 60 (every second
+            // vblank, as on the console).
             int fps = CurrentFps();
-            renderer::SetVsyncRate(fps > 60 ? uint32_t(fps) : 60u);
+            renderer::SetVsyncRate(fps > 30 ? uint32_t(fps) : 60u);
         }
     }
 
