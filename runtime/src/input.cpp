@@ -673,6 +673,14 @@ namespace wet
             uint16_t wantLow = 0, wantHigh = 0;     // rumble the game asked for
             uint16_t sentLow = 0, sentHigh = 0;
             uint64_t sentAt = 0;
+            // The same controller seen twice (Steam's virtual pad plus the raw
+            // evdev one on Linux, or an 8BitDo's XInput and HID sides): every
+            // press matches one on an earlier controller. Such a mirror is left
+            // out, or each press would count twice.
+            uint16_t pressBits = 0, pendingBits = 0;
+            uint64_t pressAt = 0, pendingAt = 0;
+            int matches = 0;
+            bool mirror = false;
         };
         std::mutex s_sdlLock;
         SdlSlot s_sdl[4];
@@ -803,17 +811,52 @@ namespace wet
                             st.rightTrigger != slot.state.rightTrigger || st.lx != slot.state.lx ||
                             st.ly != slot.state.ly || st.rx != slot.state.rx || st.ry != slot.state.ry)
                             st.packet++;
+                        if (uint16_t pressed = st.buttons & ~slot.state.buttons)
+                        {
+                            slot.pressBits = pressed;
+                            slot.pressAt = now;
+                            if (!slot.mirror && !slot.pendingBits)
+                            {
+                                slot.pendingBits = pressed;
+                                slot.pendingAt = now;
+                            }
+                        }
                         slot.state = st;
                         // Rumble: send changes at once, and refresh a running one before
                         // SDL's duration runs out.
                         uint16_t low = options::Vibration() ? slot.wantLow : 0;
                         uint16_t high = options::Vibration() ? slot.wantHigh : 0;
+                        if (slot.mirror)
+                            low = high = 0;
                         if (low != slot.sentLow || high != slot.sentHigh || ((low || high) && now - slot.sentAt > 500))
                         {
                             SDL_GameControllerRumble(slot.pad, low, high, 1000);
                             slot.sentLow = low;
                             slot.sentHigh = high;
                             slot.sentAt = now;
+                        }
+                    }
+                    // A press is checked 80 ms later against presses on earlier controllers.
+                    for (int j = 1; j < 4; j++)
+                    {
+                        SdlSlot& slot = s_sdl[j];
+                        if (!slot.pad || !slot.pendingBits || now - slot.pendingAt < 80)
+                            continue;
+                        int twin = -1;
+                        for (int i = 0; i < j; i++)
+                        {
+                            const SdlSlot& o = s_sdl[i];
+                            uint64_t d = o.pressAt > slot.pendingAt ? o.pressAt - slot.pendingAt : slot.pendingAt - o.pressAt;
+                            if (o.pad && !o.mirror && (o.pressBits & slot.pendingBits) && d <= 80)
+                                twin = i;
+                        }
+                        slot.pendingBits = 0;
+                        slot.matches = twin >= 0 ? slot.matches + 1 : 0;
+                        if (slot.matches >= 3)
+                        {
+                            slot.mirror = true;
+                            Log("Input: controller %d (%s) repeats every press of controller %d - the same controller "
+                                "seen twice; ignoring it", j + 1, slot.name.c_str(), twin + 1);
                         }
                     }
                 }
@@ -945,36 +988,101 @@ namespace wet
 #endif
     }
 
-    bool HostPadConnected(uint32_t user)
+    // The controller last pressed or moved (0-3); 0 until another one is used.
+    static uint32_t ActivePad()
     {
+        static uint32_t s_active = 0;
+        static uint32_t s_lastPacket[4] = {};
+        static bool s_seen[4] = {};
 #if WET_HAVE_SDL
         if (SdlReady())
         {
             std::lock_guard lock(s_sdlLock);
-            return user == 0 || (user < 4 && s_sdl[user].pad);
+            for (uint32_t i = 0; i < 4; i++)
+            {
+                auto& slot = s_sdl[i];
+                if (!slot.pad || slot.mirror)
+                {
+                    s_seen[i] = false;
+                    continue;
+                }
+                uint32_t pk = slot.state.packet;
+                if (s_seen[i] && pk != s_lastPacket[i] && i != s_active)
+                {
+                    s_active = i;
+                    Log("Input: controller %u (%s) is now player 1", i + 1, slot.name.c_str());
+                }
+                s_lastPacket[i] = pk;
+                s_seen[i] = true;
+            }
+            if (!s_sdl[s_active].pad || s_sdl[s_active].mirror)
+                for (uint32_t i = 0; i < 4; i++)
+                    if (s_sdl[i].pad && !s_sdl[i].mirror)
+                    {
+                        s_active = i;
+                        break;
+                    }
+            return s_active;
         }
 #endif
 #ifdef _WIN32
-        XINPUT_STATE s;
-        if (XInputRead(user, s))
-            return true;
+        bool activeThere = false;
+        for (uint32_t i = 0; i < 4; i++)
+        {
+            XINPUT_STATE st;
+            if (!XInputRead(i, st))
+            {
+                s_seen[i] = false;
+                continue;
+            }
+            if (i == s_active)
+                activeThere = true;
+            if (s_seen[i] && st.dwPacketNumber != s_lastPacket[i] && i != s_active)
+            {
+                s_active = i;
+                activeThere = true;
+                Log("Input: controller %u is now player 1", i + 1);
+            }
+            s_lastPacket[i] = st.dwPacketNumber;
+            s_seen[i] = true;
+        }
+        if (!activeThere)
+            for (uint32_t i = 0; i < 4; i++)
+                if (s_seen[i])
+                {
+                    s_active = i;
+                    break;
+                }
 #endif
-        return user == 0;   // keyboard / virtual pad
+        return s_active;
+    }
+
+    // One player (from the NeverDead / Splatterhouse recomps): every controller
+    // plugged in drives player 1 (the one last used), and players 2-4 read as
+    // unplugged. On the ROG Ally under Proton, SDL lists Steam's virtual pad as
+    // controller 1 and the real one as controller 2; presses on controller 2
+    // made the game treat them as player 2, who was asked to sign in.
+    bool HostPadConnected(uint32_t user)
+    {
+        return user == 0;   // controllers, keyboard and mouse are all player 1
     }
 
     bool HostPadGetState(uint32_t user, HostPadState& out)
     {
         out = {};
+        if (user != 0)
+            return false;   // players 2-4: unplugged (one player)
+        uint32_t pad = ActivePad();
         bool connected = false;
 #if WET_HAVE_SDL
         bool viaSdl = SdlReady();
         if (viaSdl)
         {
             std::lock_guard lock(s_sdlLock);
-            if (user < 4 && s_sdl[user].pad)
+            if (pad < 4 && s_sdl[pad].pad && !s_sdl[pad].mirror)
             {
                 connected = true;
-                out = s_sdl[user].state;
+                out = s_sdl[pad].state;
             }
         }
 #else
@@ -983,7 +1091,7 @@ namespace wet
         (void)viaSdl;
 #ifdef _WIN32
         XINPUT_STATE s;
-        if (!viaSdl && XInputRead(user, s))
+        if (!viaSdl && XInputRead(pad, s))
         {
             connected = true;
             out.packet = s.dwPacketNumber;
@@ -996,8 +1104,7 @@ namespace wet
             out.ry = s.Gamepad.sThumbRY;
         }
 #endif
-        if (user != 0)
-            return connected;
+        (void)connected;   // player 1 is always there (keyboard / mouse)
 
         uint16_t extra = 0;
         int16_t klx = 0, kly = 0, krx = 0, kry = 0;
@@ -1058,6 +1165,9 @@ namespace wet
 
     bool HostPadSetVibration(uint32_t user, uint16_t left, uint16_t right)
     {
+        if (user != 0)
+            return false;   // one player
+        user = ActivePad();   // rumble the controller in use
 #if WET_HAVE_SDL
         if (SdlReady())
         {
