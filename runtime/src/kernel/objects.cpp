@@ -9,6 +9,7 @@
 #include <cstdlib>
 
 #include <unordered_map>
+#include <chrono>
 
 namespace wet
 {
@@ -84,11 +85,20 @@ namespace wet
         {
             if (until)
             {
-                if (w.cv.wait_until(lock, *until) == std::cv_status::timeout)
+                // libc++ on Windows waits in whole milliseconds, rounded down:
+                // the last part of every timed wait (under 1 ms) became a
+                // zero-length wait, over and over, keeping a core busy until the
+                // deadline. Wait at least 1 ms instead (a guest timeout can end
+                // up to 1 ms late, like Sleep on Windows).
+                auto now = std::chrono::steady_clock::now();
+                if (now >= *until)
                 {
                     timedOut = !w.notified;
                     break;
                 }
+                auto left = std::chrono::ceil<std::chrono::milliseconds>(*until - now) + std::chrono::microseconds(500);
+                w.cv.wait_for(lock, left);
+                continue;
             }
             else
                 w.cv.wait(lock);
