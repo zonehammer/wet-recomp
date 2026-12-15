@@ -1,0 +1,42 @@
+name: Clang fix test
+on: push
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: "WET Recompilation/repo" }
+      - run: choco install ninja -y --no-progress
+      - name: Hide Visual Studio's C++ libraries
+        shell: pwsh
+        run: |
+          Get-ChildItem 'C:\Program Files\Microsoft Visual Studio\*\*\VC\Tools\MSVC','C:\Program Files (x86)\Microsoft Visual Studio\*\*\VC\Tools\MSVC' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+            Get-ChildItem $_ -Directory | ForEach-Object { if (Test-Path "$_\lib") { Rename-Item "$_\lib" lib.hidden; Write-Host "hid $_\lib" } } }
+      - name: The old way fails, the fix builds
+        shell: pwsh
+        working-directory: WET Recompilation/repo
+        run: |
+          $env:PATH = "C:\Program Files\LLVM\bin;" + (($env:PATH -split ';' | Where-Object { $_ -notmatch 'mingw|msys|LLVM' }) -join ';')
+          New-Item -ItemType Directory ..\tools | Out-Null
+          python tools/fetch_deps.py
+          if ($LASTEXITCODE) { exit 1 }
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DWET_CI_STUB=ON 2>&1 | Tee-Object old.log
+          if ($LASTEXITCODE -eq 0) { Write-Output "::error::old way did not fail"; exit 1 }
+          Select-String old.log -Pattern 'could not open' | ForEach-Object { Write-Output "::notice::OLD $($_.Line.Trim())" }
+          @'
+          import subprocess, sys
+          sys.path.insert(0, "tools")
+          import build
+          build.replace_unusable_clang(False)
+          build.replace_unusable_clang(False)
+          subprocess.run(["clang++", "--version"])
+          build.run(["cmake", "-S", build.REPO, "-B", build.BUILD, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                     "-DCMAKE_C_COMPILER=clang", "-DCMAKE_CXX_COMPILER=clang++", "-DWET_CI_STUB=ON"])
+          build.run(["cmake", "--build", build.BUILD, "--target", "XenonRecomp", "WetRecomp", "WetLauncher", "WetSetup"])
+          '@ | Set-Content ..\t.py
+          $env:PYTHONPATH = "tools"
+          python -u ..\t.py
+          if ($LASTEXITCODE) { exit 1 }
+          Get-ChildItem build\runtime\*.exe
