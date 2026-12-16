@@ -8,7 +8,9 @@
 #include "os.h"
 #include "ppc_context.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -87,6 +89,36 @@ namespace wet::options
             // vblank, as on the console).
             int fps = CurrentFps();
             renderer::SetVsyncRate(fps > 30 ? uint32_t(fps) : 60u);
+            // Frame pacing: with V-Sync on and a frame rate that divides the
+            // display's refresh rate (40 at 120 Hz, 30 or 60 at 60 Hz), every
+            // frame is shown for the same number of refreshes. Otherwise a
+            // frame goes out at the next refresh after it is ready, and frames
+            // that took slightly different times stay on screen for 2, 3 or 4
+            // refreshes: uneven pacing that VRR screens hide but fixed-refresh
+            // screens (handhelds, TVs) show. The game's vblank then
+            // runs at the display's exact rate (39.96 FPS at 119.88 Hz), a
+            // hair faster so a frame is always waiting: at a plain 40 the
+            // screen would fall a frame behind every 25 s.
+            // WET_PRESENT_INTERVAL=0..4 forces the interval (a test).
+            uint32_t interval = 0;
+            float paced = 0;
+            double hz = os::DisplayRefreshRateExact();
+            if (const char* v = std::getenv("WET_PRESENT_INTERVAL"))
+                interval = uint32_t(std::clamp(std::atoi(v), 0, 4));
+            else if (Vsync() && fps > 0)
+            {
+                for (uint32_t n = 1; n <= 4; n++)
+                    if (std::abs(hz / n - fps) < fps * 0.005)
+                    {
+                        interval = n;
+                        break;
+                    }
+            }
+            if (interval && std::abs(hz / interval - fps) < fps * 0.005)
+                paced = float(hz / interval * 1.0002);
+            // At 30 the game presents every second vblank.
+            renderer::SetPacedRate(fps > 30 ? paced : paced * 2);
+            renderer::SetPresentInterval(interval);
         }
     }
 

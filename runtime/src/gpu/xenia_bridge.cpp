@@ -1785,7 +1785,38 @@ namespace wet::renderer
         xe::gpu::wet_adaptive_vblank = !off && wet::options::Fps() > 30;
     }
 
+    void SetPacedRate(double fps)
+    {
+        xe::gpu::wet_vsync_period_ns = fps > 0 ? int64_t(1e9 / fps) : 0;
+        if (fps > 0)
+        {
+            char text[96];
+            std::snprintf(text, sizeof(text), "Frame rate: the game's vblank now %.3f Hz", fps);
+            wet::renderer_host::Log(text);
+        }
+    }
+
     uint32_t EarlyVblanks() { return xe::gpu::wet_early_vblanks.load(std::memory_order_relaxed); }
+
+    void SetPresentInterval(uint32_t n)
+    {
+        if (xe::ui::wet_present_interval.exchange(n) == n)
+            return;
+        char text[128];
+        if (n)
+            std::snprintf(text, sizeof(text), "Frame pacing: each frame shown for exactly %u refreshes of the display", n);
+        else
+            std::snprintf(text, sizeof(text), "Frame pacing: frames presented as soon as they are ready");
+        wet::renderer_host::Log(text);
+    }
+
+    bool PacingBins(int what, uint32_t bins[64])
+    {
+        auto& src = what ? xe::gpu::wet_flip_interval_ms : xe::gpu::wet_swap_interval_ms;
+        for (int i = 0; i < 64; i++)
+            bins[i] = src[i].load(std::memory_order_relaxed);
+        return true;
+    }
 
     bool VideoMemory(uint64_t& usedMB, uint64_t& budgetMB)
     {

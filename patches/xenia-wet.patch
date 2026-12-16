@@ -158,7 +158,7 @@ index 8f6087b05..47c87eec0 100644
  
  static void set_name(HANDLE thread, const std::string_view name) {
 diff --git a/src/xenia/gpu/command_processor.cc b/src/xenia/gpu/command_processor.cc
-index ce08d19bd..271a887e9 100644
+index ce08d19bd..18a72284b 100644
 --- a/src/xenia/gpu/command_processor.cc
 +++ b/src/xenia/gpu/command_processor.cc
 @@ -9,6 +9,15 @@
@@ -547,7 +547,7 @@ index ce08d19bd..271a887e9 100644
        break;
      case PM4_DRAW_INDX:
        result = ExecutePacketType3_DRAW_INDX(reader, packet, count);
-@@ -932,11 +1247,46 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(RingBuffer* reader,
+@@ -932,11 +1247,49 @@ bool CommandProcessor::ExecutePacketType3_XE_SWAP(RingBuffer* reader,
    uint32_t frontbuffer_ptr = reader->ReadAndSwap<uint32_t>();
    uint32_t frontbuffer_width = reader->ReadAndSwap<uint32_t>();
    uint32_t frontbuffer_height = reader->ReadAndSwap<uint32_t>();
@@ -573,7 +573,10 @@ index ce08d19bd..271a887e9 100644
 +  }
  
    IssueSwap(frontbuffer_ptr, frontbuffer_width, frontbuffer_height);
- 
++#if XE_WET_RUNTIME
++  WetNoteSwap();
++#endif
++
 +  if (swap_fetch) {
 +    // Through WriteRegister so the backends see fetch constant 0 change back
 +    // (texture bindings, constant buffers).
@@ -581,7 +584,7 @@ index ce08d19bd..271a887e9 100644
 +      WriteRegister(XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + i, saved_fetch[i]);
 +    }
 +  }
-+
+ 
    ++counter_;
 +#if XE_WET_RUNTIME
 +  ++wet_swap_count_;
@@ -595,7 +598,7 @@ index ce08d19bd..271a887e9 100644
    return true;
  }
  
-@@ -974,7 +1324,24 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(RingBuffer* reader,
+@@ -974,7 +1327,24 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(RingBuffer* reader,
                  : register_file_->values[poll_reg_addr];
  
    bool matched = false;
@@ -620,7 +623,7 @@ index ce08d19bd..271a887e9 100644
      uint32_t value = value_ref;
      if (is_memory) {
        trace_writer_.WriteMemoryRead(CpuToGpu(poll_reg_addr & ~uint32_t(0x3)),
-@@ -1013,16 +1380,31 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(RingBuffer* reader,
+@@ -1013,16 +1383,31 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(RingBuffer* reader,
          matched = true;
          break;
      }
@@ -652,7 +655,7 @@ index ce08d19bd..271a887e9 100644
          xe::threading::SyncMemory();
          ReturnFromWait();
  
-@@ -1035,6 +1417,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(RingBuffer* reader,
+@@ -1035,6 +1420,17 @@ bool CommandProcessor::ExecutePacketType3_WAIT_REG_MEM(RingBuffer* reader,
        }
      }
    } while (!matched);
@@ -670,7 +673,7 @@ index ce08d19bd..271a887e9 100644
  
    return true;
  }
-@@ -1455,10 +1848,14 @@ bool CommandProcessor::ExecutePacketType3_SET_CONSTANT(RingBuffer* reader,
+@@ -1455,10 +1851,14 @@ bool CommandProcessor::ExecutePacketType3_SET_CONSTANT(RingBuffer* reader,
        reader->AdvanceRead((count - 1) * sizeof(uint32_t));
        return true;
    }
@@ -685,7 +688,7 @@ index ce08d19bd..271a887e9 100644
    return true;
  }
  
-@@ -1467,10 +1864,14 @@ bool CommandProcessor::ExecutePacketType3_SET_CONSTANT2(RingBuffer* reader,
+@@ -1467,10 +1867,14 @@ bool CommandProcessor::ExecutePacketType3_SET_CONSTANT2(RingBuffer* reader,
                                                          uint32_t count) {
    uint32_t offset_type = reader->ReadAndSwap<uint32_t>();
    uint32_t index = offset_type & 0xFFFF;
@@ -700,7 +703,7 @@ index ce08d19bd..271a887e9 100644
    return true;
  }
  
-@@ -1506,11 +1907,20 @@ bool CommandProcessor::ExecutePacketType3_LOAD_ALU_CONSTANT(RingBuffer* reader,
+@@ -1506,11 +1910,20 @@ bool CommandProcessor::ExecutePacketType3_LOAD_ALU_CONSTANT(RingBuffer* reader,
        return true;
    }
    trace_writer_.WriteMemoryRead(CpuToGpu(address), size_dwords * 4);
@@ -721,7 +724,7 @@ index ce08d19bd..271a887e9 100644
    return true;
  }
  
-@@ -1518,10 +1928,14 @@ bool CommandProcessor::ExecutePacketType3_SET_SHADER_CONSTANTS(
+@@ -1518,10 +1931,14 @@ bool CommandProcessor::ExecutePacketType3_SET_SHADER_CONSTANTS(
      RingBuffer* reader, uint32_t packet, uint32_t count) {
    uint32_t offset_type = reader->ReadAndSwap<uint32_t>();
    uint32_t index = offset_type & 0xFFFF;
@@ -18734,7 +18737,7 @@ index 000000000..381928d08
 +
 +#endif  // XENIA_GPU_D3D12_WET_SMAA_TEX_H_
 diff --git a/src/xenia/gpu/graphics_system.cc b/src/xenia/gpu/graphics_system.cc
-index aa96166ef..42b1950d7 100644
+index aa96166ef..43c0e4fb7 100644
 --- a/src/xenia/gpu/graphics_system.cc
 +++ b/src/xenia/gpu/graphics_system.cc
 @@ -9,6 +9,12 @@
@@ -18760,16 +18763,19 @@ index aa96166ef..42b1950d7 100644
  #include "xenia/gpu/gpu_flags.h"
  #include "xenia/ui/graphics_provider.h"
  #include "xenia/ui/window.h"
-@@ -36,6 +45,56 @@ DEFINE_bool(
+@@ -36,6 +45,80 @@ DEFINE_bool(
  namespace xe {
  namespace gpu {
  
 +#if XE_WET_RUNTIME
 +std::atomic<uint32_t> wet_vsync_hz{60};
++std::atomic<int64_t> wet_vsync_period_ns{0};
 +std::atomic<bool> wet_adaptive_vblank{false};
 +std::atomic<uint32_t> wet_early_vblanks{0};
 +std::atomic<uint64_t> wet_gpu_time_us[8] = {};
 +std::atomic<uint64_t> wet_gpu_frames{0};
++std::atomic<uint32_t> wet_flip_interval_ms[64] = {};
++std::atomic<uint32_t> wet_swap_interval_ms[64] = {};
 +namespace {
 +std::mutex wet_vblank_mutex;
 +std::condition_variable wet_vblank_cv;
@@ -18787,12 +18793,33 @@ index aa96166ef..42b1950d7 100644
 +             std::chrono::steady_clock::now().time_since_epoch())
 +      .count();
 +}
++int64_t WetVblankPeriodNs() {
++  int64_t period = wet_vsync_period_ns.load(std::memory_order_relaxed);
++  return period > 0 ? period
++                    : 1000000000ll / std::max<uint32_t>(wet_vsync_hz.load(), 1);
++}
 +}  // namespace
++
++void WetNoteSwap() {
++  static std::atomic<int64_t> last_swap_ns{0};
++  int64_t now = WetNowNs();
++  int64_t last = last_swap_ns.exchange(now);
++  if (last) {
++    int64_t ms = (now - last + 500000) / 1000000;
++    wet_swap_interval_ms[std::min<int64_t>(ms, 63)].fetch_add(
++        1, std::memory_order_relaxed);
++  }
++}
 +
 +void WetCpFlipWait(bool done) {
 +  int64_t now = WetNowNs();
 +  if (done) {
-+    wet_last_flip_ns = now;
++    int64_t last = wet_last_flip_ns.exchange(now);
++    if (last) {
++      int64_t ms = (now - last + 500000) / 1000000;
++      wet_flip_interval_ms[std::min<int64_t>(ms, 63)].fetch_add(
++          1, std::memory_order_relaxed);
++    }
 +    return;
 +  }
 +  if (!wet_adaptive_vblank.load(std::memory_order_relaxed)) {
@@ -18800,7 +18827,7 @@ index aa96166ef..42b1950d7 100644
 +  }
 +  // Late: a whole vblank interval has passed since the last flip, so on a
 +  // real display this frame would go out at once (adaptive vsync).
-+  int64_t period = 1000000000ll / std::max<uint32_t>(wet_vsync_hz.load(), 1);
++  int64_t period = WetVblankPeriodNs();
 +  if (now - wet_last_flip_ns.load() >= period - period / 32) {
 +    std::lock_guard<std::mutex> lock(wet_vblank_mutex);
 +    wet_vblank_request = true;
@@ -18817,7 +18844,7 @@ index aa96166ef..42b1950d7 100644
  // Nvidia Optimus/AMD PowerXpress support.
  // These exports force the process to trigger the discrete GPU in multi-GPU
  // systems.
-@@ -98,6 +157,75 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
+@@ -98,6 +181,75 @@ X_STATUS GraphicsSystem::Setup(cpu::Processor* processor,
    vsync_worker_running_ = true;
    vsync_worker_thread_ = kernel::object_ref<kernel::XHostThread>(
        new kernel::XHostThread(kernel_state_, 128 * 1024, 0, [this]() {
@@ -18826,8 +18853,8 @@ index aa96166ef..42b1950d7 100644
 +        // raise it), timed in microseconds rather than whole milliseconds.
 +        auto next = std::chrono::steady_clock::now();
 +        while (vsync_worker_running_) {
-+          uint32_t hz = std::max<uint32_t>(wet_vsync_hz.load(), 1);
-+          next += std::chrono::microseconds(1000000 / hz);
++          next += std::chrono::duration_cast<std::chrono::steady_clock::duration>(
++              std::chrono::nanoseconds(WetVblankPeriodNs()));
 +          auto now = std::chrono::steady_clock::now();
 +          if (next < now - std::chrono::milliseconds(100)) {
 +            next = now;  // fell far behind (debugger, stall): don't burst
@@ -18894,16 +18921,18 @@ index aa96166ef..42b1950d7 100644
          uint64_t last_frame_time = Clock::QueryGuestTickCount();
          while (vsync_worker_running_) {
 diff --git a/src/xenia/gpu/graphics_system.h b/src/xenia/gpu/graphics_system.h
-index 8994b20bc..caf8a36c3 100644
+index 8994b20bc..e4cf07234 100644
 --- a/src/xenia/gpu/graphics_system.h
 +++ b/src/xenia/gpu/graphics_system.h
-@@ -34,6 +34,23 @@ class Emulator;
+@@ -34,6 +34,33 @@ class Emulator;
  namespace xe {
  namespace gpu {
  
 +#if XE_WET_RUNTIME
 +// WET: guest vblank rate in Hz (set by the runtime's frame rate option).
 +extern std::atomic<uint32_t> wet_vsync_hz;
++// Frame pacing: the exact vblank interval in nanoseconds, or 0 for wet_vsync_hz.
++extern std::atomic<int64_t> wet_vsync_period_ns;
 +// Adaptive vblank (WET): a frame that missed its vblank is released at once
 +// instead of waiting for the next one (which halved 60 FPS to 30 on slower
 +// PCs). The command processor reports its post-swap waits.
@@ -18916,6 +18945,14 @@ index 8994b20bc..caf8a36c3 100644
 +extern std::atomic<uint64_t> wet_gpu_time_us[8];
 +extern std::atomic<uint64_t> wet_gpu_frames;
 +void WetCpFlipWait(bool done);
++// Frame pacing: the time between the command processor's flips (when each
++// frame is handed to the screen), in 1 ms bins (the last bin is 63 ms and
++// longer), counted since the start.
++extern std::atomic<uint32_t> wet_flip_interval_ms[64];
++// The same for the swaps themselves (each new frame given to the host's
++// presentation, IssueSwap).
++extern std::atomic<uint32_t> wet_swap_interval_ms[64];
++void WetNoteSwap();
 +#endif
 +
  class CommandProcessor;
@@ -19569,7 +19606,7 @@ index 98eb495da..3803cb13d 100644
  
  #endif  // XENIA_UI_D3D12_D3D12_API_H_
 diff --git a/src/xenia/ui/d3d12/d3d12_presenter.cc b/src/xenia/ui/d3d12/d3d12_presenter.cc
-index 337cbd922..830cfa94c 100644
+index 337cbd922..8610e31b8 100644
 --- a/src/xenia/ui/d3d12/d3d12_presenter.cc
 +++ b/src/xenia/ui/d3d12/d3d12_presenter.cc
 @@ -21,6 +21,9 @@
@@ -19582,7 +19619,98 @@ index 337cbd922..830cfa94c 100644
  #include "xenia/ui/surface_win.h"
  
  DEFINE_bool(
-@@ -892,6 +895,12 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
+@@ -250,9 +253,15 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
+         SUCCEEDED(paint_context_.swap_chain->ResizeBuffers(
+             0, UINT(new_swap_chain_width), UINT(new_swap_chain_height),
+             DXGI_FORMAT_UNKNOWN,
+-            paint_context_.swap_chain_allows_tearing
+-                ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
+-                : 0));
++            (paint_context_.swap_chain_allows_tearing
++                 ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING
++                 : 0)
++#if XE_WET_RUNTIME
++                | (paint_context_.swap_chain_latency_waitable
++                       ? DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT
++                       : 0)
++#endif
++                ));
+     if (swap_chain_resized) {
+       for (uint32_t i = 0; i < PaintContext::kSwapChainBufferCount; ++i) {
+         if (FAILED(paint_context_.swap_chain->GetBuffer(
+@@ -303,6 +312,14 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
+       // rate.
+       swap_chain_desc.Flags |= DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+     }
++#if XE_WET_RUNTIME
++    // V-Sync on: a latency waitable object, so frame pacing (present interval
++    // N) can keep the queue short instead of blocking in Present.
++    else {
++      swap_chain_desc.Flags |=
++          DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
++    }
++#endif
+     IDXGIFactory2* dxgi_factory = provider_.GetDXGIFactory();
+     ID3D12CommandQueue* direct_queue = provider_.GetDirectQueue();
+     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain_1;
+@@ -345,6 +362,16 @@ D3D12Presenter::ConnectOrReconnectPaintingToSurfaceFromUIThread(
+     paint_context_.swap_chain_height = new_swap_chain_height;
+     paint_context_.swap_chain_allows_tearing =
+         (swap_chain_desc.Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0;
++#if XE_WET_RUNTIME
++    if (swap_chain_desc.Flags &
++        DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
++      // One frame on screen and one waiting: enough to absorb a few ms of
++      // jitter at a fixed present interval, without piling up latency.
++      paint_context_.swap_chain->SetMaximumFrameLatency(2);
++      paint_context_.swap_chain_latency_waitable =
++          paint_context_.swap_chain->GetFrameLatencyWaitableObject();
++    }
++#endif
+     for (uint32_t i = 0; i < PaintContext::kSwapChainBufferCount; ++i) {
+       if (FAILED(paint_context_.swap_chain->GetBuffer(
+               i, IID_PPV_ARGS(&paint_context_.swap_chain_buffers[i])))) {
+@@ -456,11 +483,39 @@ void D3D12Presenter::PaintContext::DestroySwapChain() {
+     swap_chain_buffer_ref.Reset();
+   }
+   swap_chain.Reset();
++#if XE_WET_RUNTIME
++  if (swap_chain_latency_waitable) {
++    CloseHandle(swap_chain_latency_waitable);
++    swap_chain_latency_waitable = nullptr;
++  }
++#endif
+   swap_chain_allows_tearing = false;
+   swap_chain_height = 0;
+   swap_chain_width = 0;
+ }
+ 
++#if XE_WET_RUNTIME
++bool D3D12Presenter::WetPresentQueueHasRoom() {
++  HANDLE waitable = paint_context_.swap_chain_latency_waitable;
++  if (!waitable) {
++    return true;
++  }
++  auto now = std::chrono::steady_clock::now();
++  if (WaitForSingleObject(waitable, 0) == WAIT_OBJECT_0) {
++    paint_context_.swap_chain_latency_last_room = now;
++    return true;
++  }
++  // Never stall the window for good if a signal went missing (a paint that
++  // took the room but presented nothing).
++  if (now - paint_context_.swap_chain_latency_last_room >
++      std::chrono::milliseconds(200)) {
++    paint_context_.swap_chain_latency_last_room = now;
++    return true;
++  }
++  return false;
++}
++
++#endif
+ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
+     bool execute_ui_drawers) {
+   // Begin the command list with the command allocator not currently potentially
+@@ -892,6 +947,12 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
            default:
              break;
          }
@@ -19595,7 +19723,33 @@ index 337cbd922..830cfa94c 100644
          if (effect_constants_size) {
            command_list->SetGraphicsRoot32BitConstants(
                UINT(GuestOutputPaintRootParameter::kEffectConstants),
-@@ -1365,6 +1374,20 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
+@@ -1084,10 +1145,25 @@ Presenter::PaintResult D3D12Presenter::PaintAndPresentImpl(
+   // fullscreen is ever used in, the allow tearing flag must not be passed in
+   // fullscreen, but DXGI fullscreen is largely unneeded with the flip
+   // presentation model used in Direct3D 12).
++#if XE_WET_RUNTIME
++  // Frame pacing: show the frame for exactly N refreshes (see
++  // wet_present_interval). Not with the tearing flag, which needs interval 0.
++  uint32_t wet_interval = std::min<uint32_t>(
++      xe::ui::wet_present_interval.load(std::memory_order_relaxed), 4);
++  HRESULT present_result =
++      wet_interval
++          ? paint_context_.swap_chain->Present(wet_interval, 0)
++          : paint_context_.swap_chain->Present(
++                0, DXGI_PRESENT_RESTART |
++                       (paint_context_.swap_chain_allows_tearing
++                            ? DXGI_PRESENT_ALLOW_TEARING
++                            : 0));
++#else
+   HRESULT present_result = paint_context_.swap_chain->Present(
+       0, DXGI_PRESENT_RESTART | (paint_context_.swap_chain_allows_tearing
+                                      ? DXGI_PRESENT_ALLOW_TEARING
+                                      : 0));
++#endif
+   // Even if presentation has failed, work might have been enqueued anyway
+   // internally before the failure according to Jesse Natalie from the DirectX
+   // Discord server.
+@@ -1365,6 +1441,20 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
          guest_output_paint_pipeline_desc.PS.BytecodeLength =
              sizeof(shaders::guest_output_ffx_fsr_rcas_dither_ps);
          break;
@@ -19616,7 +19770,7 @@ index 337cbd922..830cfa94c 100644
        default:
          // Not supported by this implementation.
          continue;
-@@ -1383,6 +1406,12 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
+@@ -1383,6 +1473,12 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
              "D3D12Presenter: Failed to create the guest output painting "
              "pipeline for effect {} writing to an intermediate texture",
              i);
@@ -19629,7 +19783,7 @@ index 337cbd922..830cfa94c 100644
          return false;
        }
      }
-@@ -1395,6 +1424,12 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
+@@ -1395,6 +1491,12 @@ bool D3D12Presenter::InitializeSurfaceIndependent() {
              "D3D12Presenter: Failed to create the guest output painting "
              "pipeline for effect {} writing to a swap chain buffer",
              i);
@@ -19643,10 +19797,18 @@ index 337cbd922..830cfa94c 100644
        }
      }
 diff --git a/src/xenia/ui/d3d12/d3d12_presenter.h b/src/xenia/ui/d3d12/d3d12_presenter.h
-index a02a7e5b6..1e2efdf02 100644
+index a02a7e5b6..5c3204ecb 100644
 --- a/src/xenia/ui/d3d12/d3d12_presenter.h
 +++ b/src/xenia/ui/d3d12/d3d12_presenter.h
-@@ -102,6 +102,10 @@ class D3D12Presenter final : public Presenter {
+@@ -11,6 +11,7 @@
+ #define XENIA_UI_D3D12_D3D12_PRESENTER_H_
+ 
+ #include <array>
++#include <chrono>
+ #include <cstdint>
+ #include <memory>
+ #include <utility>
+@@ -102,6 +103,10 @@ class D3D12Presenter final : public Presenter {
  
    bool CaptureGuestOutput(RawImage& image_out) override;
  
@@ -19657,8 +19819,13 @@ index a02a7e5b6..1e2efdf02 100644
    void AwaitUISubmissionCompletionFromUIThread(uint64_t submission_index) {
      ui_completion_timeline_->AwaitSubmissionAndUpdateCompleted(
          submission_index);
-@@ -123,6 +127,9 @@ class D3D12Presenter final : public Presenter {
+@@ -121,8 +126,14 @@ class D3D12Presenter final : public Presenter {
+       bool& is_8bpc_out) override;
+ 
    PaintResult PaintAndPresentImpl(bool execute_ui_drawers) override;
++#if XE_WET_RUNTIME
++  bool WetPresentQueueHasRoom() override;
++#endif
  
   private:
 +#if XE_WET_RUNTIME
@@ -19667,7 +19834,7 @@ index a02a7e5b6..1e2efdf02 100644
    struct GuestOutputPaintRectangleConstants {
      union {
        struct {
-@@ -175,6 +182,11 @@ class D3D12Presenter final : public Presenter {
+@@ -175,6 +186,11 @@ class D3D12Presenter final : public Presenter {
        case GuestOutputPaintEffect::kFsrRcas:
        case GuestOutputPaintEffect::kFsrRcasDither:
          return kGuestOutputPaintRootSignatureIndexFsrRcas;
@@ -19679,6 +19846,19 @@ index a02a7e5b6..1e2efdf02 100644
        default:
          assert_unhandled_case(effect);
          return kGuestOutputPaintRootSignatureCount;
+@@ -280,6 +296,12 @@ class D3D12Presenter final : public Presenter {
+     uint32_t swap_chain_height = 0;
+     bool swap_chain_allows_tearing = false;
+     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain;
++#if XE_WET_RUNTIME
++    // Frame latency waitable object (swap chains without tearing): signalled
++    // while the present queue has room, at most 2 frames queued.
++    HANDLE swap_chain_latency_waitable = nullptr;
++    std::chrono::steady_clock::time_point swap_chain_latency_last_room{};
++#endif
+     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, kSwapChainBufferCount>
+         swap_chain_buffers;
+   };
 diff --git a/src/xenia/ui/d3d12/d3d12_provider.cc b/src/xenia/ui/d3d12/d3d12_provider.cc
 index 287b64cb8..a7c1e4d48 100644
 --- a/src/xenia/ui/d3d12/d3d12_provider.cc
@@ -20198,10 +20378,60 @@ index 000000000..93a516335
 +
 +#endif  // XENIA_UI_D3D12_WET_NIS_H_
 diff --git a/src/xenia/ui/presenter.cc b/src/xenia/ui/presenter.cc
-index ab28ca4b4..fa4f473fc 100644
+index ab28ca4b4..be4a4f6fe 100644
 --- a/src/xenia/ui/presenter.cc
 +++ b/src/xenia/ui/presenter.cc
-@@ -490,6 +490,13 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(
+@@ -74,6 +74,10 @@ DEFINE_int32(
+ namespace xe {
+ namespace ui {
+ 
++#if XE_WET_RUNTIME
++std::atomic<uint32_t> wet_present_interval{0};
++#endif
++
+ void Presenter::FatalErrorHostGpuLossCallback(
+     [[maybe_unused]] bool is_responsible,
+     [[maybe_unused]] bool statically_from_ui_thread) {
+@@ -249,6 +253,28 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+   if (ui_thread_paint_requested_.exchange(false, std::memory_order_relaxed)) {
+     do_paint = true;
+   }
++#if XE_WET_RUNTIME
++  // Frame pacing: with a present interval, present only new guest frames (a
++  // repeat would hold the screen for another N refreshes), and only when the
++  // present queue has room (not to block this thread). A frame left waiting
++  // is painted at the next paint request (the window is repainted at a little
++  // above the vblank rate). Without new frames (loading, a stall) the window
++  // is still repainted every 50 ms for the UI.
++  if (do_paint && !force_paint &&
++      wet_present_interval.load(std::memory_order_relaxed) &&
++      surface_paint_connection_state_ ==
++          SurfacePaintConnectionState::kConnectedPaintable) {
++    uint32_t acquired_and_ready =
++        guest_output_mailbox_acquired_and_ready_.load(
++            std::memory_order_relaxed);
++    bool new_frame = (acquired_and_ready & 3) != (acquired_and_ready >> 2);
++    bool stale = std::chrono::steady_clock::now() - wet_last_paint_ >
++                 std::chrono::milliseconds(50);
++    if ((!new_frame && !stale) || !WetPresentQueueHasRoom()) {
++      do_paint = false;
++    }
++  }
++#endif
+   PaintResult paint_result = PaintResult::kNotPresented;
+   bool request_repaint_at_tick = false;
+   bool request_repaint_immediately = false;
+@@ -286,6 +312,9 @@ void Presenter::PaintFromUIThread(bool force_paint) {
+       WaitForUITickFromUIThread();
+ 
+       paint_result = PaintAndPresent(draw_ui);
++#if XE_WET_RUNTIME
++      wet_last_paint_ = std::chrono::steady_clock::now();
++#endif
+       if (surface_paint_connection_state_ ==
+           SurfacePaintConnectionState::kConnectedOutdated) {
+         // Request another PaintFromUIThread which will try to recover from the
+@@ -490,6 +519,13 @@ void Presenter::SetGuestOutputPaintConfigFromUIThread(
      modified = true;
      request_repaint = true;
    }
@@ -20215,7 +20445,7 @@ index ab28ca4b4..fa4f473fc 100644
    if (modified) {
      {
        std::unique_lock<std::mutex> config_lock(
-@@ -836,8 +843,30 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+@@ -836,8 +872,30 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
    uint32_t output_width_clamped = std::min(output_width, max_rt_width);
    uint32_t output_height_clamped = std::min(output_height, max_rt_height);
  
@@ -20248,7 +20478,7 @@ index ab28ca4b4..fa4f473fc 100644
      // FidelityFX Super Resolution and Contrast Adaptive Sharpening only work
      // good for up to 2x2 upscaling due to the way they fetch texels.
      // CAS is primarily a sharpening filter, not an upscaling one (its upscaling
-@@ -859,7 +888,7 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
+@@ -859,7 +917,7 @@ Presenter::GuestOutputPaintFlow Presenter::GetGuestOutputPaintFlow(
        ffx_last_size.first = properties.frontbuffer_width;
        ffx_last_size.second = properties.frontbuffer_height;
      }
@@ -20258,10 +20488,34 @@ index ab28ca4b4..fa4f473fc 100644
           ffx_last_size.second < output_height_clamped)) {
        // AMD FidelityFX Super Resolution - upsample along at least one axis.
 diff --git a/src/xenia/ui/presenter.h b/src/xenia/ui/presenter.h
-index b1d38224e..97856cd16 100644
+index b1d38224e..9b6469088 100644
 --- a/src/xenia/ui/presenter.h
 +++ b/src/xenia/ui/presenter.h
-@@ -201,6 +201,10 @@ class Presenter {
+@@ -13,6 +13,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <atomic>
++#include <chrono>
+ #include <climits>
+ #include <cmath>
+ #include <condition_variable>
+@@ -50,6 +51,15 @@ DECLARE_bool(present_render_pass_clear);
+ namespace xe {
+ namespace ui {
+ 
++#if XE_WET_RUNTIME
++// Frame pacing: 0 = present each frame at once (sync interval 0, the newest
++// frame wins at the next refresh). N = 1..4 = show every new guest frame for
++// exactly N refreshes of the display (vsync, sync interval N), set when the
++// frame rate cap divides the display's refresh rate (40 FPS at 120 Hz: 3), so
++// frames stay on screen for equal times instead of 2, 3 and 4 refreshes.
++extern std::atomic<uint32_t> wet_present_interval;
++#endif
++
+ class Presenter;
+ class Window;
+ class Win32Window;
+@@ -201,6 +211,10 @@ class Presenter {
        // AMD FidelityFX Super Resolution upsampling, Contrast Adaptive
        // Sharpening otherwise.
        kFsr,
@@ -20272,7 +20526,7 @@ index b1d38224e..97856cd16 100644
      };
  
      // This value is used as a lerp factor.
-@@ -270,6 +274,13 @@ class Presenter {
+@@ -270,6 +284,13 @@ class Presenter {
      bool GetDither() const { return dither_; }
      void SetDither(bool new_dither) { dither_ = new_dither; }
  
@@ -20286,7 +20540,7 @@ index b1d38224e..97856cd16 100644
     private:
      // Tools, rather than the emulator itself, must not allow overscan cutoff
      // and must use the kBilinear effect as the image must be as close to the
-@@ -280,6 +291,9 @@ class Presenter {
+@@ -280,6 +301,9 @@ class Presenter {
      uint32_t fsr_max_upsampling_passes_ = kFsrMaxUpscalingPassesMax;
      float fsr_sharpness_reduction_ = kFsrSharpnessReductionDefault;
      bool dither_ = false;
@@ -20296,7 +20550,7 @@ index b1d38224e..97856cd16 100644
    };
  
    Presenter(const Presenter& presenter) = delete;
-@@ -323,6 +337,11 @@ class Presenter {
+@@ -323,6 +347,11 @@ class Presenter {
    // multiple at the same time, and it should acquire the latest guest output
    // image via ConsumeGuestOutput.
    virtual bool CaptureGuestOutput(RawImage& image_out) = 0;
@@ -20308,7 +20562,7 @@ index b1d38224e..97856cd16 100644
    const GuestOutputPaintConfig& GetGuestOutputPaintConfigFromUIThread() const {
      return guest_output_paint_config_;
    }
-@@ -396,6 +415,9 @@ class Presenter {
+@@ -396,6 +425,9 @@ class Presenter {
      kFsrEasu,
      kFsrRcas,
      kFsrRcasDither,
@@ -20318,6 +20572,20 @@ index b1d38224e..97856cd16 100644
  
      kCount,
    };
+@@ -694,6 +726,13 @@ class Presenter {
+   // Call via PaintAndPresent.
+   virtual PaintResult PaintAndPresentImpl(bool execute_ui_drawers) = 0;
+ 
++#if XE_WET_RUNTIME
++  // Frame pacing (wet_present_interval): whether the host's present queue can
++  // take another frame now without the present call blocking.
++  virtual bool WetPresentQueueHasRoom() { return true; }
++  std::chrono::steady_clock::time_point wet_last_paint_{};
++#endif
++
+   // For calling from the painting implementations if requested.
+   void ExecuteUIDrawersFromUIThread(UIDrawContext& ui_draw_context);
+ 
 diff --git a/src/xenia/ui/window_win.cc b/src/xenia/ui/window_win.cc
 index f2458b69d..dda682882 100644
 --- a/src/xenia/ui/window_win.cc

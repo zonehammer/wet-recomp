@@ -17,6 +17,9 @@ nothing derived from the game is ever committed.
 - Plays through the game: Direct3D 12 rendering (Vulkan fallback), full audio, saves,
   intro and cutscene videos.
 - **Any frame rate from 30 to 360 FPS** (or match the monitor) at the correct game speed; G-Sync / FreeSync work.
+- **Even frame pacing**: with V-Sync on and an FPS setting that divides the screen's refresh rate
+  (40 at 120 Hz, 60 at 60, 120 or 240 Hz), every frame stays on screen for the same number of
+  refreshes (Direct3D 12). `WET_PRESENT_INTERVAL=0` turns it off, `1` to `4` force the number.
 - **Resolution scaling** to 1440p or 4K, **AMD FSR / CAS** and **NVIDIA Image Scaling**,
   FXAA, and a **film grain** slider.
 - **Picture settings**: brightness, contrast, gamma and colour (saturation), in the launcher
