@@ -24,8 +24,8 @@ nothing derived from the game is ever committed.
   FXAA, and a **film grain** slider.
 - **Picture settings**: brightness, contrast, gamma and colour (saturation), in the launcher
   (Picture) and F1 > Graphics.
-- **Controllers**: Xbox, PlayStation 4/5 (USB or Bluetooth), Switch Pro and others, with
-  rumble. Every connected controller plays as Rubi (the one used last), so handhelds such as
+- **Controllers**: Xbox, PlayStation 4/5 including the DualSense Edge (USB or Bluetooth, SDL 2.30),
+  Switch Pro and others, with rumble. Every connected controller plays as Rubi (the one used last), so handhelds such as
   the ROG Ally and Steam Deck work without a sign-in prompt.
 - **Keyboard and mouse**: WASD movement and mouse aim, with on-screen button prompts
   that show your keys and mouse buttons (or Xbox / PlayStation symbols with a controller).
@@ -159,13 +159,16 @@ action, press a key), with the launcher's **Key / mouse...** button (mouse butto
 
 | Key | |
 |---|---|
-| F1 | Settings overlay (General, Display, Graphics, Performance, Controls and Achievements tabs; Quit to desktop); frees the mouse |
+| F1 | Settings overlay (General, Display, Graphics, Performance, Controls and Achievements tabs; Quit to desktop); frees the mouse. On a controller, hold **Back + Start** (View + Menu; Create + Options on a DualSense): d-pad or left stick moves, A picks, B goes back or closes, LB / RB change tab |
 | F5 | **Photo mode** (also L3 + R3): the game freezes, the HUD hides, a free camera flies anywhere (WASD / left stick, mouse / right stick, E / Q up and down, Shift faster, clicks or triggers zoom, Y HUD, Space / A screenshot, X reset, Esc / B leave) |
 | F6 | Cycle the frame rate |
 | F11 | Fullscreen |
 | F12 | Screenshot to `screenshots\` (the game's picture at its full rendering resolution, without overlays) |
-| F8 | Save the next 48 frames to `frames\` (bug reports) |
-| F10 | Profiler on/off (`profile.txt`, bug reports) |
+| F8 | Save the next 48 frames to `frames\` (bug reports; only with `WET_DEBUG_KEYS=1`) |
+| F10 | Profiler on/off (`profile.txt`, bug reports; only with `WET_DEBUG_KEYS=1`) |
+
+The launcher and the F1 overlay show the same settings and save to the same `wet.ini`, so a
+setting changed in one shows in the other.
 
 In the pause menu, **hold Back (Backspace) for 1.5 seconds to quit to desktop**.
 

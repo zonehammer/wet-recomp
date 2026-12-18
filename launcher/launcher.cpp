@@ -101,7 +101,7 @@ namespace
             if (!out)
                 return false;
             if (lines.empty())
-                out << "# WET Recomp options (F1 in game opens the settings overlay)\n";
+                out << "# WET Recomp options (F1, or Back + Start on a controller, opens the settings overlay in game)\n";
             for (auto& line : lines)
                 out << line << "\n";
             return bool(out);
