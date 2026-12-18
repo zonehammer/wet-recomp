@@ -461,9 +461,13 @@ namespace
             DrawPopup(io, scale);
 
             if (s_overlayOpen)
+            {
+                FeedPad(io);
                 DrawSettings(io, scale);
+            }
             else
             {
+                s_settingsShown = false;
                 DrawQuitHint(io, scale);
                 DrawPhoto(io, scale);
             }
@@ -474,6 +478,56 @@ namespace
         }
 
     private:
+        // Controller navigation for the F1 menu: every connected controller drives it
+        // (d-pad or left stick move, A picks, B backs out or closes, LB / RB change
+        // tab, right stick scrolls). Back + Start opens and closes it (input.cpp).
+        static inline int s_tabCurrent = 0, s_tabRequest = -1, s_tabCount = 1;
+        static inline uint16_t s_padPrev = 0;
+        static inline bool s_padFocus = false, s_settingsShown = false;
+
+        static void FeedPad(ImGuiIO& io)
+        {
+            io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
+            wet::HostPadState p;
+            if (wet::OverlayPadState(p))
+                io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+            else
+                io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
+            struct Map { uint16_t bit; ImGuiKey key; };
+            static const Map kMap[] = {
+                { 0x1000, ImGuiKey_GamepadFaceDown }, { 0x2000, ImGuiKey_GamepadFaceRight },
+                { 0x4000, ImGuiKey_GamepadFaceLeft }, { 0x8000, ImGuiKey_GamepadFaceUp },
+                { 0x0001, ImGuiKey_GamepadDpadUp }, { 0x0002, ImGuiKey_GamepadDpadDown },
+                { 0x0004, ImGuiKey_GamepadDpadLeft }, { 0x0008, ImGuiKey_GamepadDpadRight },
+            };
+            for (const Map& m : kMap)
+                io.AddKeyEvent(m.key, (p.buttons & m.bit) != 0);
+            auto stick = [&](ImGuiKey neg, ImGuiKey pos, int v) {
+                constexpr float kDead = 9000.0f;
+                float f = (std::abs(v) - kDead) / (32767.0f - kDead);
+                f = std::clamp(f, 0.0f, 1.0f);
+                io.AddKeyAnalogEvent(neg, v < 0 && f > 0, v < 0 ? f : 0.0f);
+                io.AddKeyAnalogEvent(pos, v > 0 && f > 0, v > 0 ? f : 0.0f);
+            };
+            stick(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight, p.lx);
+            stick(ImGuiKey_GamepadLStickDown, ImGuiKey_GamepadLStickUp, p.ly);
+            if (std::abs(int(p.ry)) > 9000)
+                io.AddMouseWheelEvent(0, p.ry / 32767.0f * 0.35f);
+
+            uint16_t pressed = p.buttons & ~s_padPrev;
+            s_padPrev = p.buttons;
+            if (pressed & 0x0100)   // LB
+                s_tabRequest = (s_tabCurrent + s_tabCount - 1) % s_tabCount;
+            if (pressed & 0x0200)   // RB
+                s_tabRequest = (s_tabCurrent + 1) % s_tabCount;
+            // B with nothing open or being edited: close the menu.
+            if ((pressed & 0x2000) && !ImGui::IsAnyItemActive() &&
+                !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
+                wet::renderer::ToggleOverlay();
+            if (pressed)
+                s_padFocus = true;
+        }
+
         void UpdateFps()
         {
             auto now = std::chrono::steady_clock::now();
@@ -842,6 +896,7 @@ namespace
             c[ImGuiCol_ScrollbarGrabHovered] = panelHi;
             c[ImGuiCol_ScrollbarGrabActive] = accent;
             c[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.55f);
+            c[ImGuiCol_NavHighlight] = accentHi;   // the controller's cursor
             st.ScaleAllSizes(scale / 1.5f);
         }
 
@@ -1275,6 +1330,12 @@ namespace
             float width = std::min(em * 44, io.DisplaySize.x * 0.95f);
             ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, io.DisplaySize.y * 0.9f));
             bool open = true;
+            // Focus on opening, and after a controller press only if nothing has focus
+            // (taking it every press closed an open drop-down list).
+            if (!s_settingsShown || (s_padFocus && !ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow)))
+                ImGui::SetNextWindowFocus();   // so the controller drives this window
+            s_padFocus = false;
+            s_settingsShown = true;
             if (!ImGui::Begin("WET Recompiled " WET_VERSION "###settings", &open,
                               ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize))
             {
@@ -1283,12 +1344,23 @@ namespace
             }
             if (ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_FittingPolicyResizeDown))
             {
-                if (ImGui::BeginTabItem("General")) { ImGui::Spacing(); TabGeneral(); ImGui::EndTabItem(); }
-                if (ImGui::BeginTabItem("Display")) { ImGui::Spacing(); TabDisplay(); ImGui::EndTabItem(); }
-                if (ImGui::BeginTabItem("Graphics")) { ImGui::Spacing(); TabGraphics(); ImGui::EndTabItem(); }
-                if (ImGui::BeginTabItem("Performance")) { ImGui::Spacing(); TabPerformance(); ImGui::EndTabItem(); }
-                if (ImGui::BeginTabItem("Controls")) { ImGui::Spacing(); TabControls(); ImGui::EndTabItem(); }
-                if (ImGui::BeginTabItem("Achievements")) { ImGui::Spacing(); DrawAchievements(scale); ImGui::EndTabItem(); }
+                int tabIndex = 0;   // LB / RB select through s_tabRequest
+                auto tabFlags = [&]() { return s_tabRequest == tabIndex ? ImGuiTabItemFlags_SetSelected : 0; };
+                auto tabShown = [&]() { s_tabCurrent = tabIndex; };
+                if (ImGui::BeginTabItem("General", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabGeneral(); ImGui::EndTabItem(); }
+                tabIndex++;
+                if (ImGui::BeginTabItem("Display", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabDisplay(); ImGui::EndTabItem(); }
+                tabIndex++;
+                if (ImGui::BeginTabItem("Graphics", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabGraphics(); ImGui::EndTabItem(); }
+                tabIndex++;
+                if (ImGui::BeginTabItem("Performance", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabPerformance(); ImGui::EndTabItem(); }
+                tabIndex++;
+                if (ImGui::BeginTabItem("Controls", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabControls(); ImGui::EndTabItem(); }
+                tabIndex++;
+                if (ImGui::BeginTabItem("Achievements", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); DrawAchievements(scale); ImGui::EndTabItem(); }
+                tabIndex++;
+                s_tabCount = std::max(1, tabIndex);
+                s_tabRequest = -1;
                 ImGui::EndTabBar();
             }
 
@@ -1296,7 +1368,7 @@ namespace
             ImGui::Separator();
             ImGui::Spacing();
             ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("Saved automatically  \xC2\xB7  F1 closes");
+            ImGui::TextDisabled("Saved automatically  \xC2\xB7  F1 or Back + Start closes  \xC2\xB7  LB / RB: tabs");
             ImGui::SameLine();
             if (ImGui::SmallButton("Handheld preset"))
                 ImGui::OpenPopup("Use the handheld preset?");

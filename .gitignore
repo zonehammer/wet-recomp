@@ -27,3 +27,5 @@ __pycache__/
 /launcher/launcher.ico
 /wet_image.bin
 /soak/
+# SDL 2.30 for controllers, fetched by tools/fetch_deps.py
+/thirdparty/SDL2/

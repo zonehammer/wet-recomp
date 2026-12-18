@@ -582,10 +582,13 @@ namespace wet
                 ly = int16_t(my * 32767 * scale);
             }
             MouseAim(rx, ry, b, lt, rt);
+            // The diagnostic keys (F7, F8, F9, F10) only with WET_DEBUG_KEYS set, so a
+            // player can't start a camera scan or a frame burst by accident.
+            static const bool s_debugKeys = std::getenv("WET_DEBUG_KEYS") != nullptr;
             // F9: trace the next two frames' draws to xenia_gpu.log.
             static bool f9 = false;
             bool f9Now = (GetAsyncKeyState(VK_F9) & 0x8000) != 0;
-            if (f9Now && !f9)
+            if (s_debugKeys && f9Now && !f9)
             {
                 if (GetAsyncKeyState(VK_CONTROL) & 0x8000)
                 {
@@ -615,7 +618,7 @@ namespace wet
             // F7: camera finder (camscan.txt) for direct mouse aim.
             static bool f7 = false;
             bool f7Now = (GetAsyncKeyState(VK_F7) & 0x8000) != 0;
-            if (f7Now && !f7)
+            if (s_debugKeys && f7Now && !f7)
             {
                 if (GetAsyncKeyState(VK_CONTROL) & 0x8000)
                     camscan::StartProjScan();
@@ -628,13 +631,13 @@ namespace wet
             // F8: save the next 48 frames (frames/burst_*.png) for diagnosing glitches.
             static bool f8 = false;
             bool f8Now = (GetAsyncKeyState(VK_F8) & 0x8000) != 0;
-            if (f8Now && !f8)
+            if (s_debugKeys && f8Now && !f8)
                 renderer::RequestBurstCapture();
             f8 = f8Now;
             // F10: start / stop the sampling profiler (profile.txt).
             static bool f10 = false;
             bool f10Now = (GetAsyncKeyState(VK_F10) & 0x8000) != 0;
-            if (f10Now && !f10)
+            if (s_debugKeys && f10Now && !f10)
                 profiler::Toggle();
             f10 = f10Now;
             return b;
@@ -1106,6 +1109,25 @@ namespace wet
 #endif
         (void)connected;   // player 1 is always there (keyboard / mouse)
 
+        // Back + Start: the F1 menu, so it works from the sofa. The game never sees
+        // the pair, nor any button still held when the menu opens or closes (B
+        // closing it mustn't also press B in the game).
+        static bool s_combo = false, s_wasOpen = false;
+        static uint16_t s_hidden = 0;
+        bool comboNow = (out.buttons & (kBack | kStart)) == (kBack | kStart);
+        if (comboNow && !s_combo)
+        {
+            Log("Input: Back + Start - F1 menu");
+            renderer::ToggleOverlay();
+        }
+        s_combo = comboNow;
+        bool openNow = renderer::OverlayOpen();
+        if (comboNow || openNow != s_wasOpen)
+            s_hidden |= out.buttons;
+        s_wasOpen = openNow;
+        s_hidden &= out.buttons;
+        out.buttons &= ~s_hidden;
+
         uint16_t extra = 0;
         int16_t klx = 0, kly = 0, krx = 0, kry = 0;
         // skip_intro: A taps (0.1 s every 0.4 s) while a startup logo movie plays.
@@ -1158,9 +1180,62 @@ namespace wet
             out.leftTrigger = out.rightTrigger = 0;
             out.lx = out.ly = out.rx = out.ry = 0;
         }
+        if (openNow)
+        {
+            // The menu has the controller; the game sees one at rest.
+            out.buttons = 0;
+            out.leftTrigger = out.rightTrigger = 0;
+            out.lx = out.ly = out.rx = out.ry = 0;
+        }
         LogButtons(out.buttons);
         Recording().Note(out);
         return true;
+    }
+
+    bool OverlayPadState(HostPadState& out)
+    {
+        out = {};
+        bool any = false;
+        auto add = [&](const HostPadState& s) {
+            any = true;
+            out.buttons |= s.buttons;
+            out.leftTrigger = std::max(out.leftTrigger, s.leftTrigger);
+            out.rightTrigger = std::max(out.rightTrigger, s.rightTrigger);
+            auto pick = [](int16_t& a, int16_t b) { if (std::abs(int(b)) > std::abs(int(a))) a = b; };
+            pick(out.lx, s.lx);
+            pick(out.ly, s.ly);
+            pick(out.rx, s.rx);
+            pick(out.ry, s.ry);
+        };
+#if WET_HAVE_SDL
+        if (SdlReady())
+        {
+            std::lock_guard lock(s_sdlLock);
+            for (auto& slot : s_sdl)
+                if (slot.pad)
+                    add(slot.state);
+            return any;
+        }
+#endif
+#ifdef _WIN32
+        for (uint32_t i = 0; i < 4; i++)
+        {
+            XINPUT_STATE s;
+            if (XInputRead(i, s))
+            {
+                HostPadState h;
+                h.buttons = s.Gamepad.wButtons;
+                h.leftTrigger = s.Gamepad.bLeftTrigger;
+                h.rightTrigger = s.Gamepad.bRightTrigger;
+                h.lx = s.Gamepad.sThumbLX;
+                h.ly = s.Gamepad.sThumbLY;
+                h.rx = s.Gamepad.sThumbRX;
+                h.ry = s.Gamepad.sThumbRY;
+                add(h);
+            }
+        }
+#endif
+        return any;
     }
 
     bool HostPadSetVibration(uint32_t user, uint16_t left, uint16_t right)

@@ -116,7 +116,7 @@ namespace
         kMouseAim, kSensitivity, kSensitivityValue, kInvertY, kVibration,
         kShaderCache, kVideoMode, kPopups, kSkipIntro, kAniso, kSaveBackups, kMusicMode, kMusicVolume, kMusicVolumeValue, kMusicShuffle, kMusicFolder, kMusicFolderText, kMusicOpen, kOutfit, kHair, kBrightness, kBrightnessValue, kContrast, kContrastValue, kGamma, kGammaValue, kSaturation, kSaturationValue, kAsyncShaders, kShaderPreload, kMotionBlur, kDepthOfField, kCameraShake, kLanguage,
         kStatus, kPlay, kSaves, kClearShaders, kKeyboard, kHandheld,
-        kVsync, kHideBorders, kWideHud, kCheckUpdates, kReportBug, kUpdateText, kPrompts,
+        kVsync, kHideBorders, kWideHud, kMouseNative, kMouseDirect, kAdaptiveWatch, kCutscene30, kCheckUpdates, kReportBug, kUpdateText, kPrompts,
         kMonitor, kPadTest, kAchievements,
         kMenuOpenSaves = 500, kMenuBackup, kMenuImportZip, kMenuImportFolder, kMenuClearShaders, kMenuFreeSpace,
         kKeyFirst = 300,                       // one combo per keybinds action
@@ -604,6 +604,10 @@ namespace
         s_ini.Set("button_prompts", Selected(kPrompts));
         s_ini.Set("hide_borders", Checked(kHideBorders));
         s_ini.Set("widescreen_hud", Checked(kWideHud));
+        s_ini.Set("mouse_native", Checked(kMouseNative));
+        s_ini.Set("mouse_direct", Checked(kMouseDirect));
+        s_ini.Set("adaptive_watch", Checked(kAdaptiveWatch));
+        s_ini.Set("cutscene_30fps", Checked(kCutscene30));
         s_ini.Set("mouse_aim", Checked(kMouseAim));
         s_ini.Set("mouse_sensitivity", Pos(kSensitivity));
         s_ini.Set("music_mode", int(SendMessageW(Item(kMusicMode), CB_GETCURSEL, 0, 0)));
@@ -1507,7 +1511,7 @@ namespace
         Check(kCameraShake, L"Camera shake", 570, 170, ini.Get("camera_shake", 1) != 0, 104);
 
         // Controls
-        Group(L"Controls", 10, 180, 330, 134);
+        Group(L"Controls", 10, 180, 330, 178);
         Check(kMouseAim, L"Mouse aim (WASD + mouse)", 22, 200, ini.Get("mouse_aim", 1) != 0, 200);
         Check(kInvertY, L"Invert Y", 230, 200, ini.Get("mouse_invert_y", 0) != 0, 100);
         Label(L"Mouse sensitivity", 22, 230);
@@ -1523,9 +1527,11 @@ namespace
         Combo(kPrompts, 80, 282, 128, { L"Automatic", L"Xbox", L"PlayStation", L"Keyboard / mouse" },
               std::min(std::max(ini.Get("button_prompts", 0), 0), 3));
         Make(L"BUTTON", L"Key / mouse...", BS_PUSHBUTTON | WS_TABSTOP, 216, 278, 110, 26, kKeyboard);
+        Check(kMouseNative, L"Native mouse look (no stick dead zone or speed limit)", 22, 312, ini.Get("mouse_native", 1) != 0, 310);
+        Check(kMouseDirect, L"Direct mouse aim on turrets, vehicles and menus", 22, 334, ini.Get("mouse_direct", 1) != 0, 310);
 
         // Other
-        Group(L"Other", 350, 180, 330, 134);
+        Group(L"Other", 350, 180, 330, 178);
         Check(kShaderCache, L"Shader cache (less stutter after the first time)", 362, 196, ini.Get("shader_cache", 1) != 0, 310);
         Check(kAsyncShaders, L"Don't wait for new shaders (objects may pop in)", 362, 216, ini.Get("async_shaders", 1) != 0, 310);
         Check(kShaderPreload, L"Build all cached shaders before starting (slower start)", 362, 236, ini.Get("shader_preload", 0) != 0, 310);
@@ -1533,55 +1539,57 @@ namespace
         Check(kSaveBackups, L"Back up saves at start", 517, 256, ini.Get("save_backups", 1) != 0, 155);
         Make(L"BUTTON", L"Saves \u25BE", BS_PUSHBUTTON | WS_TABSTOP, 362, 278, 145, 26, kSaves);
         Make(L"BUTTON", L"Clean up \u25BE", BS_PUSHBUTTON | WS_TABSTOP, 517, 278, 150, 26, kClearShaders);
+        Check(kAdaptiveWatch, L"Fast memory tracking (off if textures or models glitch)", 362, 312, ini.Get("adaptive_watch", 1) != 0, 310);
+        Check(kCutscene30, L"Cutscenes at 30 FPS (keeps speech in sync)", 362, 334, ini.Get("cutscene_30fps", 1) != 0, 310);
 
         // Screen
-        Group(L"Screen", 10, 322, 330, 122);
-        Check(kVsync, L"V-Sync: no tearing (off for G-Sync / FreeSync)", 22, 342, ini.Get("vsync", 0) != 0, 310);
-        Check(kHideBorders, L"Hide the dark frame at the screen edges", 22, 364, ini.Get("hide_borders", 0) != 0, 310);
-        Check(kWideHud, L"Widescreen: keep the HUD 16:9 in the middle", 22, 386, ini.Get("widescreen_hud", 1) != 0, 310);
-        Label(L"Monitor", 22, 414, 56);
-        FillMonitors(Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 80, 412, 246, 200, kMonitor),
+        Group(L"Screen", 10, 366, 330, 122);
+        Check(kVsync, L"V-Sync: no tearing (off for G-Sync / FreeSync)", 22, 386, ini.Get("vsync", 0) != 0, 310);
+        Check(kHideBorders, L"Hide the dark frame at the screen edges", 22, 408, ini.Get("hide_borders", 0) != 0, 310);
+        Check(kWideHud, L"Widescreen: keep the HUD 16:9 in the middle", 22, 430, ini.Get("widescreen_hud", 1) != 0, 310);
+        Label(L"Monitor", 22, 458, 56);
+        FillMonitors(Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 80, 456, 246, 200, kMonitor),
                      ini.GetString("monitor", ""));
 
         // Help
-        Group(L"Help", 350, 322, 330, 122);
-        Make(L"BUTTON", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, 362, 342, 145, 26, kCheckUpdates);
-        Make(L"BUTTON", L"Report a bug...", BS_PUSHBUTTON | WS_TABSTOP, 517, 342, 150, 26, kReportBug);
-        Make(L"BUTTON", L"Controller test...", BS_PUSHBUTTON | WS_TABSTOP, 362, 372, 145, 26, kPadTest);
-        Make(L"BUTTON", L"Achievements...", BS_PUSHBUTTON | WS_TABSTOP, 517, 372, 150, 26, kAchievements);
-        Make(L"STATIC", L"", SS_LEFT, 362, 406, 305, 32, kUpdateText);
+        Group(L"Help", 350, 366, 330, 122);
+        Make(L"BUTTON", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, 362, 386, 145, 26, kCheckUpdates);
+        Make(L"BUTTON", L"Report a bug...", BS_PUSHBUTTON | WS_TABSTOP, 517, 386, 150, 26, kReportBug);
+        Make(L"BUTTON", L"Controller test...", BS_PUSHBUTTON | WS_TABSTOP, 362, 416, 145, 26, kPadTest);
+        Make(L"BUTTON", L"Achievements...", BS_PUSHBUTTON | WS_TABSTOP, 517, 416, 150, 26, kAchievements);
+        Make(L"STATIC", L"", SS_LEFT, 362, 450, 305, 32, kUpdateText);
 
         // Your music (the runtime's music.cpp)
-        Group(L"Your music", 10, 452, 670, 64);
-        Label(L"Play your songs", 22, 472, 100);
-        Combo(kMusicMode, 124, 470, 196, { L"Off (the game's music)", L"When the game plays music", L"All the time" },
+        Group(L"Your music", 10, 496, 670, 64);
+        Label(L"Play your songs", 22, 516, 100);
+        Combo(kMusicMode, 124, 514, 196, { L"Off (the game's music)", L"When the game plays music", L"All the time" },
               std::min(std::max(ini.Get("music_mode", 0), 0), 2));
-        Label(L"Volume", 22, 496, 60);
-        Slider(kMusicVolume, kMusicVolumeValue, 80, 494, 150, 0, 100, ini.Get("music_volume", 80), L"%");
-        Check(kMusicShuffle, L"Shuffle", 270, 496, ini.Get("music_shuffle", 1) != 0, 70);
+        Label(L"Volume", 22, 540, 60);
+        Slider(kMusicVolume, kMusicVolumeValue, 80, 538, 150, 0, 100, ini.Get("music_volume", 80), L"%");
+        Check(kMusicShuffle, L"Shuffle", 270, 540, ini.Get("music_shuffle", 1) != 0, 70);
         s_musicFolder = ini.GetString("music_folder", "");
-        Make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS, 362, 474, 305, 18, kMusicFolderText);
-        Make(L"BUTTON", L"Choose folder...", BS_PUSHBUTTON | WS_TABSTOP, 362, 492, 145, 24, kMusicFolder);
-        Make(L"BUTTON", L"Open folder", BS_PUSHBUTTON | WS_TABSTOP, 517, 492, 150, 24, kMusicOpen);
+        Make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS, 362, 518, 305, 18, kMusicFolderText);
+        Make(L"BUTTON", L"Choose folder...", BS_PUSHBUTTON | WS_TABSTOP, 362, 536, 145, 24, kMusicFolder);
+        Make(L"BUTTON", L"Open folder", BS_PUSHBUTTON | WS_TABSTOP, 517, 536, 150, 24, kMusicOpen);
         UpdateMusicFolder();
 
         // Picture (applied with the game's gamma ramp; 0 / 100% = as the game has it)
-        Group(L"Picture", 10, 524, 670, 64);
+        Group(L"Picture", 10, 568, 670, 64);
         auto clampIni = [&](const char* key, int def, int lo, int hi) {
             return std::min(std::max(ini.Get(key, def), lo), hi);
         };
-        Label(L"Brightness", 22, 542, 72);
-        Slider(kBrightness, kBrightnessValue, 96, 540, 190, -50, 50, clampIni("brightness", 0, -50, 50), L"");
-        Label(L"Contrast", 22, 566, 72);
-        Slider(kContrast, kContrastValue, 96, 564, 190, 50, 150, clampIni("contrast", 100, 50, 150), L"%");
-        Label(L"Gamma", 362, 542, 56);
-        Slider(kGamma, kGammaValue, 420, 540, 200, 50, 200, clampIni("gamma", 100, 50, 200), L"%");
-        Label(L"Colour", 362, 566, 56);
-        Slider(kSaturation, kSaturationValue, 420, 564, 200, 0, 200, clampIni("saturation", 100, 0, 200), L"%");
+        Label(L"Brightness", 22, 586, 72);
+        Slider(kBrightness, kBrightnessValue, 96, 584, 190, -50, 50, clampIni("brightness", 0, -50, 50), L"");
+        Label(L"Contrast", 22, 610, 72);
+        Slider(kContrast, kContrastValue, 96, 608, 190, 50, 150, clampIni("contrast", 100, 50, 150), L"%");
+        Label(L"Gamma", 362, 586, 56);
+        Slider(kGamma, kGammaValue, 420, 584, 200, 50, 200, clampIni("gamma", 100, 50, 200), L"%");
+        Label(L"Colour", 362, 610, 56);
+        Slider(kSaturation, kSaturationValue, 420, 608, 200, 0, 200, clampIni("saturation", 100, 0, 200), L"%");
 
-        wet::theme::SetDim(Make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS, 12, 602, 400, 18, kStatus));
-        Make(L"BUTTON", L"Handheld preset", BS_PUSHBUTTON | WS_TABSTOP, 420, 596, 140, 32, kHandheld);
-        wet::theme::SetPrimary(Make(L"BUTTON", L"PLAY", BS_DEFPUSHBUTTON | WS_TABSTOP, 570, 596, 110, 32, kPlay));
+        wet::theme::SetDim(Make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS, 12, 646, 400, 18, kStatus));
+        Make(L"BUTTON", L"Handheld preset", BS_PUSHBUTTON | WS_TABSTOP, 420, 640, 140, 32, kHandheld);
+        wet::theme::SetPrimary(Make(L"BUTTON", L"PLAY", BS_DEFPUSHBUTTON | WS_TABSTOP, 570, 640, 110, 32, kPlay));
         UpdateStatus();
     }
 
@@ -1758,14 +1766,14 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
         // (1366x768, or 1080p laptops at 125% and up).
         RECT work{};
         SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-        if (s_banner && S(638 + kEffectsRow + kBannerHeight + 40) > work.bottom - work.top)
+        if (s_banner && S(682 + kEffectsRow + kBannerHeight + 40) > work.bottom - work.top)
         {
             DeleteObject(s_banner);
             s_banner = nullptr;
             s_bannerHeight = 0;
         }
     }
-    RECT rc{ 0, 0, S(690), S(638 + kEffectsRow + s_bannerHeight) };
+    RECT rc{ 0, 0, S(690), S(682 + kEffectsRow + s_bannerHeight) };
     DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
     AdjustWindowRect(&rc, style, FALSE);
     int w = rc.right - rc.left, h = rc.bottom - rc.top;
