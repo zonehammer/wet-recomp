@@ -129,7 +129,8 @@ namespace wet::options
     // Button prompts: 0 = automatic (PlayStation with a PlayStation pad), 1 = Xbox, 2 = PlayStation.
     int ButtonPrompts();
     void SetButtonPrompts(int v);
-    void SetVsync(bool v);
+    void SetVsync(bool v);   // applies at once
+    bool UnevenPacing();     // V-Sync on at a frame rate the screen can't show evenly
     void SetHideBorders(bool v);
     // The game's motion blur, depth of field and camera shake (with its film
     // shake), on as designed (wet.ini motion_blur / depth_of_field / camera_shake).

@@ -37,20 +37,18 @@ namespace wet::renderer
     void RequestBurstCapture();
     // Hides the cursor over the game window while the mouse aims (any thread).
     void SetCursorHidden(bool hidden);
+    void SetVsync(bool on);   // makes the swap chain again, so it applies at once
     // Guest vblank rate (60 Hz normally).
-    void SetVsyncRate(uint32_t hz);
+    void SetVsyncRate(double hz);   // fractional for frame pacing (79.92 at 119.88 Hz)
     // Vblanks released early for a late frame so far (adaptive vblank).
     uint32_t EarlyVblanks();
-    // Frame pacing: the guest's vblank at an exact rate (39.96 rather than 40 for a
-    // 119.88 Hz display), or 0 for SetVsyncRate's whole number.
-    void SetPacedRate(double fps);
     // Frame pacing counters (1 ms bins, the last is 63 ms and longer) since the
     // start: what = 0 for the swaps (each frame handed to the host), 1 for the
-    // guest flips (the vblank that shows it). False without the renderer.
+    // guest flips (the vblank that shows it), 2 for how many refreshes frames stayed on screen. False without the renderer.
     bool PacingBins(int what, uint32_t bins[64]);
     // Frame pacing: show each frame for exactly n refreshes of the display
-    // (sync interval n, 1..4), or 0 to present each frame at once.
-    void SetPresentInterval(uint32_t n);
+    // (sync interval n, 1..8), or 0 to present each frame at once.
+    void SetPresentInterval(uint32_t n, double displayHz);
     // GPU time so far in microseconds per kind of work (draws, render target
     // copies, resolves, texture loads, uploads, output, idle between
     // submissions, resolves' render target reads) and the number of frames measured; false if not measured.

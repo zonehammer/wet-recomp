@@ -32,7 +32,9 @@ namespace wet::options
         std::atomic<bool> s_inCutscene{ false };
         std::atomic<int> s_videoMode{ 1 };
         int s_scale = 1, s_scaleRunning = 1;
-        std::atomic<int> s_aa{ 0 }, s_filter{ 0 }, s_fullscreen{ 0 }, s_showFps{ 0 }, s_sharpness{ 50 }, s_filmGrain{ 100 }, s_fov{ 90 }, s_widescreen{ 0 }, s_widescreenHud{ 1 }, s_hideBorders{ 0 }, s_vsync{ 0 }, s_buttonPrompts{ 0 }, s_mouseAim{ 1 }, s_mouseSens{ 50 }, s_mouseInvert{ 0 }, s_mouseDirect{ 1 }, s_mouseNative{ 1 }, s_skipIntro{ 1 }, s_musicMode{ 0 }, s_musicVolume{ 80 }, s_musicShuffle{ 1 }, s_outfit{ 0 }, s_hair{ 0 }, s_brightness{ 0 }, s_contrast{ 100 }, s_gamma{ 100 }, s_saturation{ 100 }, s_aniso{ 1 }, s_autoBackup{ 1 }, s_shaderCache{ 1 }, s_asyncShaders{ 1 }, s_shaderPreload{ 0 }, s_adaptiveWatch{ 1 }, s_gpuWait{ 1 }, s_vibration{ 1 }, s_achievementPopups{ 1 }, s_motionBlur{ 1 }, s_depthOfField{ 1 }, s_cameraShake{ 1 }, s_language{ 0 };
+        std::atomic<bool> s_vsyncRunning{ false };   // V-Sync as the screen has it now
+        std::atomic<float> s_pacedFps{ 0 };          // the exact rate when frames are paced to the display (0: not)
+        std::atomic<int> s_aa{ 0 }, s_filter{ 0 }, s_fullscreen{ 0 }, s_showFps{ 0 }, s_sharpness{ 50 }, s_filmGrain{ 100 }, s_fov{ 90 }, s_widescreen{ 0 }, s_widescreenHud{ 1 }, s_hideBorders{ 0 }, s_vsync{ 0 }, s_buttonPrompts{ 0 }, s_mouseAim{ 1 }, s_mouseSens{ 50 }, s_mouseInvert{ 0 }, s_mouseDirect{ 1 }, s_mouseNative{ 1 }, s_skipIntro{ 1 }, s_musicMode{ 0 }, s_musicVolume{ 80 }, s_musicShuffle{ 1 }, s_outfit{ 0 }, s_hair{ 0 }, s_brightness{ 0 }, s_contrast{ 100 }, s_gamma{ 100 }, s_saturation{ 100 }, s_aniso{ 1 }, s_autoBackup{ 1 }, s_shaderCache{ 1 }, s_asyncShaders{ 1 }, s_shaderPreload{ 0 }, s_adaptiveWatch{ 0 }, s_gpuWait{ 1 }, s_vibration{ 1 }, s_achievementPopups{ 1 }, s_motionBlur{ 1 }, s_depthOfField{ 1 }, s_cameraShake{ 1 }, s_language{ 0 };
         constexpr const char* kFile = "wet.ini";
         // Mouse button bindings: left, right, middle, back (X1), forward (X2).
         constexpr const char* kMouseKeys[5] = { "mouse_left", "mouse_right", "mouse_middle", "mouse_back", "mouse_forward" };
@@ -74,7 +76,8 @@ namespace wet::options
             int hz = s_monitorHz.load(std::memory_order_relaxed);
             if (!hz)
             {
-                hz = Clamp(os::DisplayRefreshRate(), 30, kMaxFps);
+                // Rounded from the exact rate: Windows calls 119.88 Hz "119".
+                hz = Clamp(int(std::lround(os::DisplayRefreshRateExact())), 30, kMaxFps);
                 s_monitorHz = hz;
             }
             return hz;
@@ -99,15 +102,15 @@ namespace wet::options
             // runs at the display's exact rate (39.96 FPS at 119.88 Hz), a
             // hair faster so a frame is always waiting: at a plain 40 the
             // screen would fall a frame behind every 25 s.
-            // WET_PRESENT_INTERVAL=0..4 forces the interval (a test).
+            // WET_PRESENT_INTERVAL=0..8 forces the interval (a test).
             uint32_t interval = 0;
             float paced = 0;
             double hz = os::DisplayRefreshRateExact();
             if (const char* v = std::getenv("WET_PRESENT_INTERVAL"))
-                interval = uint32_t(std::clamp(std::atoi(v), 0, 4));
-            else if (Vsync() && fps > 0)
+                interval = uint32_t(std::clamp(std::atoi(v), 0, 8));
+            else if (s_vsyncRunning && fps > 0)
             {
-                for (uint32_t n = 1; n <= 4; n++)
+                for (uint32_t n = 1; n <= 8; n++)
                     if (std::abs(hz / n - fps) < fps * 0.005)
                     {
                         interval = n;
@@ -116,9 +119,15 @@ namespace wet::options
             }
             if (interval && std::abs(hz / interval - fps) < fps * 0.005)
                 paced = float(hz / interval * 1.0002);
-            // At 30 the game presents every second vblank.
-            renderer::SetPacedRate(fps > 30 ? paced : paced * 2);
-            renderer::SetPresentInterval(interval);
+            s_pacedFps = paced;
+            renderer::SetPresentInterval(interval, hz);
+            if (paced > 0)
+            {
+                // At 30 the game presents every second vblank.
+                double vblank = double(paced) * (fps > 30 ? 1 : 2);
+                renderer::SetVsyncRate(vblank);
+                Log("Frame pacing: guest vblank %.3f Hz (display %.3f Hz, %u refreshes a frame)", vblank, hz, interval);
+            }
         }
     }
 
@@ -137,8 +146,8 @@ namespace wet::options
             std::fprintf(f, "filter = %d\n", s_filter.load());
             std::fprintf(f, "# sharpness (NVIDIA Image Scaling): 0 to 100\n");
             std::fprintf(f, "sharpness = %d\n", s_sharpness.load());
-            std::fprintf(f, "# adaptive_watch: 1 = skip write traps on memory the game rewrites every frame (faster), 0 = trap every write\n");
-            std::fprintf(f, "adaptive_watch = %d\n", s_adaptiveWatch.load());
+            std::fprintf(f, "# fast_memory_tracking: 1 = skip write traps on memory the game rewrites every frame (faster, but textures or models can glitch), 0 = trap every write. (adaptive_watch in older versions.)\n");
+            std::fprintf(f, "fast_memory_tracking = %d\n", s_adaptiveWatch.load());
             std::fprintf(f, "# gpu_wait: 1 = the render thread sleeps while waiting for the GPU (less CPU), 0 = spins like the console\n");
             std::fprintf(f, "gpu_wait = %d\n", s_gpuWait.load());
             std::fprintf(f, "# vibration: controller rumble on (1) or off (0)\n");
@@ -332,7 +341,7 @@ namespace wet::options
                 else if (!std::strcmp(key, "button_prompts")) s_buttonPrompts = Clamp(value, 0, 3);
                 else if (!std::strcmp(key, "vibration")) s_vibration = value != 0;
                 else if (!std::strcmp(key, "gpu_wait")) s_gpuWait = value != 0;
-                else if (!std::strcmp(key, "adaptive_watch")) s_adaptiveWatch = value != 0;
+                else if (!std::strcmp(key, "fast_memory_tracking")) s_adaptiveWatch = value != 0;
                 else if (!std::strcmp(key, "sharpness")) s_sharpness = Clamp(value, 0, 100);
                 else if (!std::strcmp(key, "fullscreen")) s_fullscreen = value != 0;
                 else if (!std::strcmp(key, "show_fps")) s_showFps = value != 0;
@@ -350,6 +359,7 @@ namespace wet::options
             s_gpuWait = std::atoi(v) != 0;
         if (const char* v = std::getenv("WET_ADAPTIVE_WATCH"))
             s_adaptiveWatch = std::atoi(v) != 0;
+        s_vsyncRunning = s_vsync != 0;
         SetAdaptiveWatch(s_adaptiveWatch != 0);
         Save();
         ApplyFps();
@@ -427,6 +437,7 @@ namespace wet::options
         s_asyncShaders = 1;
         s_shaderPreload = 1;
         s_gpuWait = 1;
+        SetVsync(true);   // frame pacing: each frame shown for exactly 3 refreshes at 120 Hz
         ApplyFps();
         Save();
         Log("Options: handheld preset");
@@ -534,7 +545,17 @@ namespace wet::options
     bool Vsync() { return s_vsync.load(std::memory_order_relaxed) != 0; }
     int ButtonPrompts() { return s_buttonPrompts.load(std::memory_order_relaxed); }
     void SetButtonPrompts(int v) { s_buttonPrompts = Clamp(v, 0, 3); Save(); }
-    void SetVsync(bool v) { s_vsync = v; Save(); }
+    // V-Sync is on but the frame rate doesn't divide the screen's refresh rate.
+    bool UnevenPacing() { return s_vsyncRunning && s_pacedFps.load(std::memory_order_relaxed) <= 0; }
+    void SetVsync(bool v)
+    {
+        if (s_vsync.exchange(v) == int(v))
+            return;
+        Save();
+        renderer::SetVsync(v);
+        s_vsyncRunning = v;
+        ApplyFps();   // frame pacing follows it
+    }
     void SetHideBorders(bool v) { s_hideBorders = v; Save(); }
     int Language()
     {
