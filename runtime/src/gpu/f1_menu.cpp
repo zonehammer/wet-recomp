@@ -542,7 +542,9 @@ namespace wet::f1
         }
         if (ImFont* f = s_faces[0].at[1])
         {
-            f->Scale = 13.0f / f->FontSize;   // the overlay scales a 10-pixel font up; these letters are finer
+            // The overlay scales a 10-pixel font up; these letters are finer. (FontSize is not
+            // known until the font texture is built.)
+            f->Scale = 13.0f / (float(kSizes[1]) * s_faces[0].tall);
             io.FontDefault = f;
         }
     }
