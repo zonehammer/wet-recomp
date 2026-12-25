@@ -23,7 +23,7 @@ nothing derived from the game is ever committed.
 - **Resolution scaling** to 1440p or 4K, **AMD FSR / CAS** and **NVIDIA Image Scaling**,
   FXAA, and a **film grain** slider.
 - **Picture settings**: brightness, contrast, gamma and colour (saturation), in the launcher
-  (Picture) and F1 > Graphics.
+  and F1 > Graphics.
 - **Controllers**: Xbox, PlayStation 4/5 including the DualSense Edge (USB or Bluetooth, SDL 2.30),
   Switch Pro and others, with rumble. Every connected controller plays as Rubi (the one used last), so handhelds such as
   the ROG Ally and Steam Deck work without a sign-in prompt.
@@ -37,21 +37,32 @@ nothing derived from the game is ever committed.
 - **Shader cache**, built in the background so the game starts straight away; shader
   compilation stutter only happens once.
 - **Settings picked for your graphics card** on the first start.
-- An in-game settings overlay (**F1**) and a **launcher** with settings and a Play button,
-  both in a grindhouse look (black, mustard yellow and blood red).
+- A **launcher** and an in-game settings menu (**F1**, or Back + Start) made like grindhouse film:
+  the same sections, options and lettering in both, and both work with a mouse, a keyboard or a
+  controller (LB / RB change section, A selects, B goes back; Start plays from the launcher).
 - **Handheld preset** (launcher and F1): one click for handheld PCs such as the ROG Ally
-  (720p upscaled with AMD FSR, FXAA, 40 FPS, shaders built before play).
+  (720p upscaled with AMD FSR, FXAA, 40 FPS, V-Sync, shaders built before play).
 - **Photo mode** (F5): freeze the game, hide the HUD and fly a free camera; **F12** screenshots.
 - **Your own music**: a playlist from a folder (MP3, M4A, FLAC, WAV, WMA) instead of the
   game's music, either a new song whenever the game's music starts or all the time; media keys
-  skip. Set it up in the launcher (Your music) or F1 > General; the game's own music is
+  skip. Set it up under Music in the launcher or F1; the game's own music is
   muted while your songs play.
 - **Rubi's outfit colour** (her top and trousers): Original, red, blue, black, white, green, purple or pink
 - **Rubi's hair colour**: Original, blonde, platinum, red, pink, blue, purple, green or brown
-  (launcher Controls, F1 > Graphics; changes straight away).
+  (Customise, in the launcher and F1; changes straight away).
 - **Skip intro movies**, **16x texture filtering** and an automatic **save backup** at each
   start (the last 10 are kept in `game\hdd\save-backups`), all on by default.
 - **Quit to desktop** from the pause menu (hold Back / Backspace) or the F1 overlay.
+
+## What's new in 0.3.8
+
+- New launcher and F1 menu, drawn for WET: film strips, poster lettering, a katana and bullets.
+  Every option is in both, and the launcher now works with a controller too.
+- New in the F1 menu: Reset to defaults, Shader cache, Build shaders first and a Music section.
+- Fast memory tracking is now off unless you turn it on: it could make textures or models glitch.
+- V-Sync applies at once, and the handheld preset turns it on for even frame pacing.
+- The fixes our newest recompilations have, in the recompiler, kernel and renderer. Shaders are
+  built once more after this update.
 
 ## Building (Windows 10/11, 64-bit)
 
@@ -100,9 +111,7 @@ This extracts the disc into `game\extracted`, recompiles `default.xex` into
 
 **3. Play**: `build\runtime\WetLauncher.exe` (settings, then Play) or
 `build\runtime\WetRecomp.exe` (straight in).
-The launcher's banner is the game's dashboard art, read from your disc
-(`game\extracted\nxeart`) each time it starts; to use your own picture instead, put
-`launcher_banner.png` or `.jpg` next to the launcher (it's cropped to 690x150).
+For your own picture behind the launcher, put `launcher_background.png` or `.jpg` (16:9) next to it.
 
 **Ready-to-run folder**: `python tools\package.py --with-game --with-saves --zip` makes
 `dist\WET-Recomp-<version>` with the launcher, the game exe, a player README and the
@@ -241,6 +250,7 @@ Planned work is in [ROADMAP.md](ROADMAP.md).
   reference for the console's behaviour.
 - [SDL2](https://www.libsdl.org/), [Dear ImGui](https://github.com/ocornut/imgui),
   [FFmpeg](https://ffmpeg.org/), [NVIDIA Image Scaling](https://github.com/NVIDIAGameWorks/NVIDIAImageScaling).
+- The menus' lettering: Barlow Condensed and Anton, under the SIL Open Font Licence (`menu/fonts`).
 
 ## Legal
 

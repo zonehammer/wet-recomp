@@ -10,14 +10,13 @@
 // first CPU write invalidates the GPU copy (Xenia's scheme, see xe::Memory).
 #include "wet_version.h"
 #include "gpu/renderer.h"
+#include "gpu/f1_menu.h"
 #include "options.h"
 #include "os.h"
 #include "input.h"
 #include "achievements.h"
-#include "keybinds.h"
 #include "gpu_info.h"
 #include "photo.h"
-#include "music.h"
 #include <map>
 #include <ctime>
 #define STB_IMAGE_STATIC
@@ -472,8 +471,12 @@ namespace
 
             if (s_overlayOpen)
             {
-                FeedPad(io);
-                DrawSettings(io, scale);
+                wet::HostPadState pad;
+                wet::OverlayPadState(pad);
+                if (!s_settingsShown)
+                    wet::f1::Opened(pad);
+                s_settingsShown = true;
+                wet::f1::Draw(io, pad);
             }
             else
             {
@@ -488,55 +491,7 @@ namespace
         }
 
     private:
-        // Controller navigation for the F1 menu: every connected controller drives it
-        // (d-pad or left stick move, A picks, B backs out or closes, LB / RB change
-        // tab, right stick scrolls). Back + Start opens and closes it (input.cpp).
-        static inline int s_tabCurrent = 0, s_tabRequest = -1, s_tabCount = 1;
-        static inline uint16_t s_padPrev = 0;
-        static inline bool s_padFocus = false, s_settingsShown = false;
-
-        static void FeedPad(ImGuiIO& io)
-        {
-            io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
-            wet::HostPadState p;
-            if (wet::OverlayPadState(p))
-                io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-            else
-                io.BackendFlags &= ~ImGuiBackendFlags_HasGamepad;
-            struct Map { uint16_t bit; ImGuiKey key; };
-            static const Map kMap[] = {
-                { 0x1000, ImGuiKey_GamepadFaceDown }, { 0x2000, ImGuiKey_GamepadFaceRight },
-                { 0x4000, ImGuiKey_GamepadFaceLeft }, { 0x8000, ImGuiKey_GamepadFaceUp },
-                { 0x0001, ImGuiKey_GamepadDpadUp }, { 0x0002, ImGuiKey_GamepadDpadDown },
-                { 0x0004, ImGuiKey_GamepadDpadLeft }, { 0x0008, ImGuiKey_GamepadDpadRight },
-            };
-            for (const Map& m : kMap)
-                io.AddKeyEvent(m.key, (p.buttons & m.bit) != 0);
-            auto stick = [&](ImGuiKey neg, ImGuiKey pos, int v) {
-                constexpr float kDead = 9000.0f;
-                float f = (std::abs(v) - kDead) / (32767.0f - kDead);
-                f = std::clamp(f, 0.0f, 1.0f);
-                io.AddKeyAnalogEvent(neg, v < 0 && f > 0, v < 0 ? f : 0.0f);
-                io.AddKeyAnalogEvent(pos, v > 0 && f > 0, v > 0 ? f : 0.0f);
-            };
-            stick(ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight, p.lx);
-            stick(ImGuiKey_GamepadLStickDown, ImGuiKey_GamepadLStickUp, p.ly);
-            if (std::abs(int(p.ry)) > 9000)
-                io.AddMouseWheelEvent(0, p.ry / 32767.0f * 0.35f);
-
-            uint16_t pressed = p.buttons & ~s_padPrev;
-            s_padPrev = p.buttons;
-            if (pressed & 0x0100)   // LB
-                s_tabRequest = (s_tabCurrent + s_tabCount - 1) % s_tabCount;
-            if (pressed & 0x0200)   // RB
-                s_tabRequest = (s_tabCurrent + 1) % s_tabCount;
-            // B with nothing open or being edited: close the menu.
-            if ((pressed & 0x2000) && !ImGui::IsAnyItemActive() &&
-                !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId))
-                wet::renderer::ToggleOverlay();
-            if (pressed)
-                s_padFocus = true;
-        }
+        static inline bool s_settingsShown = false;
 
         void UpdateFps()
         {
@@ -595,160 +550,6 @@ namespace
             ImGui::EndGroup();
             ImGui::End();
             ImGui::PopStyleVar(2);
-        }
-
-        void DrawAchievements(float scale)
-        {
-            auto list = wet::achievements::List();
-            if (list.empty())
-            {
-                ImGui::TextDisabled("No achievement data found in default.xex");
-                return;
-            }
-            uint32_t unlocked = 0, score = 0, total = 0;
-            for (auto& a : list)
-            {
-                total += a.gamerscore;
-                if (a.unlocked)
-                {
-                    unlocked++;
-                    score += a.gamerscore;
-                }
-            }
-            ImGui::Text("%u of %zu unlocked, %u / %uG", unlocked, list.size(), score, total);
-            bool popups = wet::options::AchievementPopups();
-            if (ImGui::Checkbox("Show pop-ups", &popups))
-                wet::options::SetAchievementPopups(popups);
-            if (!ImGui::CollapsingHeader("Achievement list", ImGuiTreeNodeFlags_DefaultOpen))
-                return;
-            ImGui::BeginChild("##achievements", ImVec2(560 * scale / 1.5f, 220 * scale / 1.5f), true);
-            for (auto& a : list)
-            {
-                if (auto* icon = AchievementIcon(a.imageId))
-                {
-                    ImVec4 tint = a.unlocked ? ImVec4(1, 1, 1, 1) : ImVec4(0.35f, 0.35f, 0.35f, 1);
-                    ImGui::Image(reinterpret_cast<ImTextureID>(icon), ImVec2(28 * scale, 28 * scale), ImVec2(0, 0),
-                                 ImVec2(1, 1), tint);
-                    ImGui::SameLine();
-                }
-                ImGui::BeginGroup();
-                bool hide = !a.unlocked && a.secret;
-                if (a.unlocked)
-                    ImGui::Text("%s  (%uG)", a.name.c_str(), a.gamerscore);
-                else
-                    ImGui::TextDisabled("%s  (%uG)", hide ? "Secret achievement" : a.name.c_str(), a.gamerscore);
-                const std::string& text = a.unlocked ? a.description : a.lockedDescription;
-                if (!hide && !text.empty())
-                    ImGui::TextDisabled("%s", text.c_str());
-                if (a.unlocked && a.unlockTime)
-                {
-                    std::time_t t = std::time_t(a.unlockTime);
-                    char when[32] = {};
-                    if (std::tm* tm = std::localtime(&t))
-                        std::strftime(when, sizeof(when), "%d %b %Y %H:%M", tm);
-                    ImGui::TextDisabled("Unlocked %s", when);
-                }
-                ImGui::EndGroup();
-            }
-            ImGui::EndChild();
-        }
-
-        // Keyboard bindings: click an action, press a key. Right click clears it.
-        static void DrawKeyboard()
-        {
-            namespace kb = wet::keybinds;
-            static int capture = -1;
-            static bool held[kb::kKeyCount];
-            if (!ImGui::CollapsingHeader("Keyboard and mouse bindings"))
-            {
-                capture = -1;
-                return;
-            }
-#if XE_PLATFORM_WIN32
-            if (capture >= 0)
-            {
-                // The first key that goes down after the click (keys already held,
-                // like the Enter that pressed the button, don't count).
-                for (int k = 0; k < kb::kKeyCount; k++)
-                {
-                    bool down = (GetAsyncKeyState(kb::kKeys[k].vk) & 0x8000) != 0;
-                    if (down && !held[k] && capture >= 0)
-                    {
-                        wet::options::SetKeyBinding(capture, kb::kKeys[k].name);
-                        capture = -1;
-                    }
-                    held[k] = down;
-                }
-            }
-#endif
-            if (ImGui::BeginTable("keys", 4, ImGuiTableFlags_SizingFixedFit))
-            {
-                for (int i = 0; i < kb::kActionCount; i++)
-                {
-                    if (i % 2 == 0)
-                        ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(kb::kActions[i].label);
-                    ImGui::TableNextColumn();
-                    std::string keys = wet::options::KeyBinding(i);
-                    std::string text = capture == i ? "Press a key..." : keys.empty() ? "NONE" : keys;
-                    text += "##key" + std::to_string(i);
-                    if (ImGui::Button(text.c_str(), ImVec2(ImGui::GetFontSize() * 9, 0)))
-                    {
-                        capture = capture == i ? -1 : i;
-#if XE_PLATFORM_WIN32
-                        for (int k = 0; k < kb::kKeyCount; k++)
-                            held[k] = (GetAsyncKeyState(kb::kKeys[k].vk) & 0x8000) != 0;
-#endif
-                    }
-                    if (ImGui::IsItemClicked(ImGuiMouseButton_Right))
-                    {
-                        wet::options::SetKeyBinding(i, "NONE");
-                        capture = -1;
-                    }
-                }
-                ImGui::EndTable();
-            }
-            // Mouse buttons: each presses a controller button.
-            ImGui::Spacing();
-            ImGui::TextDisabled("Mouse buttons");
-            if (ImGui::BeginTable("mouse", 4, ImGuiTableFlags_SizingFixedFit))
-            {
-                for (int b = 0; b < 5; b++)
-                {
-                    if (b % 2 == 0)
-                        ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    ImGui::AlignTextToFramePadding();
-                    ImGui::TextUnformatted(kb::kMouseButtons[b].label);
-                    ImGui::TableNextColumn();
-                    std::string bound = wet::options::MouseBinding(b);
-                    int pick = 0;
-                    for (int c = 0; c < kb::kPadChoiceCount; c++)
-                        if (bound == kb::kPadChoices[c].name)
-                            pick = c;
-                    ImGui::SetNextItemWidth(ImGui::GetFontSize() * 9);
-                    std::string id = "##mouse" + std::to_string(b);
-                    if (ImGui::BeginCombo(id.c_str(), kb::kPadChoices[pick].label))
-                    {
-                        for (int c = 0; c < kb::kPadChoiceCount; c++)
-                            if (ImGui::Selectable(kb::kPadChoices[c].label, c == pick))
-                                wet::options::SetMouseBinding(b, kb::kPadChoices[c].name);
-                        ImGui::EndCombo();
-                    }
-                }
-                ImGui::EndTable();
-            }
-            if (ImGui::Button("Reset keyboard and mouse to defaults"))
-            {
-                for (int i = 0; i < kb::kActionCount; i++)
-                    wet::options::SetKeyBinding(i, kb::kActions[i].fallback);
-                for (int b = 0; b < 5; b++)
-                    wet::options::SetMouseBinding(b, kb::kMouseButtons[b].fallback);
-                capture = -1;
-            }
-            ImGui::SameLine();
-            ImGui::TextDisabled("Click, then press a key; right click clears. Two keys: wet.ini key_* = Q, F");
         }
 
         // Photo mode's controls (bottom left) and messages such as "Screenshot saved"
@@ -839,9 +640,6 @@ namespace
             ImGui::End();
         }
 
-        // ---- Settings window (F1) ----
-        // Tabs of label / control rows; longer explanations are in (?) tooltips.
-
         // The overlay's look; sizes follow the font scale (the text is scaled
         // with FontGlobalScale, which leaves padding and rounding alone).
         static void ApplyStyle(float scale)
@@ -867,7 +665,7 @@ namespace
             st.ItemInnerSpacing = ImVec2(6, 4);
             st.WindowTitleAlign = ImVec2(0.0f, 0.5f);
             ImVec4* c = st.Colors;
-            // The launcher's palette (launcher/theme.h, "Grindhouse Reel"): scratched black, mustard yellow, blood red.
+            // The launcher's palette ("Grindhouse Reel"): scratched black, mustard yellow, blood red.
             auto rgb = [](int r, int g, int b, float a) { return ImVec4(r / 255.0f, g / 255.0f, b / 255.0f, a); };
             const ImVec4 bg = rgb(14, 12, 10, 0.97f), panel = rgb(34, 28, 23, 1.0f), panelHi = rgb(52, 42, 33, 1.0f),
                          accent = rgb(224, 176, 33, 1.0f), accentHi = rgb(246, 206, 92, 1.0f),
@@ -910,520 +708,6 @@ namespace
             st.ScaleAllSizes(scale / 1.5f);
         }
 
-        static bool BeginRows(const char* id)
-        {
-            if (!ImGui::BeginTable(id, 2, ImGuiTableFlags_SizingStretchProp))
-                return false;
-            ImGui::TableSetupColumn("label", ImGuiTableColumnFlags_WidthFixed, ImGui::GetFontSize() * 15.0f);
-            ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch);
-            return true;
-        }
-
-        // A row: the label (with an optional (?) tooltip), then the control.
-        static void Row(const char* label, const char* help = nullptr)
-        {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(label);
-            if (help)
-            {
-                ImGui::SameLine(0, 4);
-                ImGui::TextDisabled("(?)");
-                if (ImGui::IsItemHovered())
-                {
-                    ImGui::BeginTooltip();
-                    ImGui::PushTextWrapPos(ImGui::GetFontSize() * 24);
-                    ImGui::TextUnformatted(help);
-                    ImGui::PopTextWrapPos();
-                    ImGui::EndTooltip();
-                }
-            }
-            ImGui::TableNextColumn();
-            ImGui::SetNextItemWidth(-FLT_MIN);
-        }
-
-        static bool RowCheck(const char* label, bool* v, const char* help = nullptr)
-        {
-            Row(label, help);
-            ImGui::PushID(label);
-            bool changed = ImGui::Checkbox("##v", v);
-            ImGui::PopID();
-            return changed;
-        }
-
-        static bool RowCombo(const char* label, int* index, const char* const* items, int count, const char* help = nullptr)
-        {
-            Row(label, help);
-            ImGui::PushID(label);
-            bool changed = ImGui::Combo("##v", index, items, count);
-            ImGui::PopID();
-            return changed;
-        }
-
-        static void Note(const char* text)
-        {
-            ImGui::TableNextRow();
-            ImGui::TableNextColumn();
-            ImGui::TableNextColumn();
-            ImGui::PushTextWrapPos(0);
-            ImGui::TextColored(ImVec4(1.0f, 0.78f, 0.35f, 1.0f), "%s", text);
-            ImGui::PopTextWrapPos();
-        }
-
-        void TabGeneral()
-        {
-            if (!BeginRows("general"))
-                return;
-            {
-                static const int kIds[] = { 0, 1, 3, 4, 5, 6 };
-                static const char* kNames[] = { "Automatic (Windows)", "English", "Deutsch", "Fran\xC3\xA7" "ais",
-                                                "Espa\xC3\xB1" "ol", "Italiano" };
-                int setting = wet::options::LanguageSetting(), pick = 0;
-                for (int i = 0; i < 6; i++)
-                    if (kIds[i] == setting)
-                        pick = i;
-                if (RowCombo("Language", &pick, kNames, 6, "Text and speech. Takes effect at the next start."))
-                    wet::options::SetLanguage(kIds[pick]);
-            }
-            {
-                static const char* kNames[] = { "Automatic", "Xbox", "PlayStation", "Keyboard / mouse" };
-                int pick = wet::options::ButtonPrompts();
-                if (RowCombo("Button prompts", &pick, kNames, 4,
-                             "Automatic: keyboard and mouse with no controller connected at startup, PlayStation "
-                             "symbols with a PlayStation controller, Xbox otherwise. Takes effect at the next start."))
-                    wet::options::SetButtonPrompts(pick);
-            }
-            bool showFps = wet::options::ShowFps();
-            if (RowCheck("FPS counter", &showFps))
-                wet::options::SetShowFps(showFps);
-            ImGui::EndTable();
-            TabMusic();
-            if (!BeginRows("general2"))
-                return;
-            bool skip = wet::options::SkipIntro();
-            if (RowCheck("Skip intro movies", &skip, "Straight to the title screen at startup (no logo and legal movies)."))
-                wet::options::SetSkipIntro(skip);
-            bool backups = wet::options::SaveBackups();
-            if (RowCheck("Back up saves at start", &backups,
-                         "Each start copies the saves and achievements to game\\hdd\\save-backups; the last 10 are kept."))
-                wet::options::SetSaveBackups(backups);
-            ImGui::EndTable();
-        }
-
-        // Your music (music.cpp), in the General tab.
-        void TabMusic()
-        {
-            ImGui::Spacing();
-            ImGui::TextDisabled("Your music");
-            if (!BeginRows("music"))
-                return;
-            static const char* kModes[] = { "Off (the game's music)", "When the game plays music", "All the time" };
-            int mode = wet::options::MusicMode();
-            if (RowCombo("Play your songs", &mode, kModes, 3,
-                         "Songs from your music folder instead of the game's: a new one each time the game's music "
-                         "starts (fading out when it stops), or one after another all the time. Turn the game's own "
-                         "music volume down in its Options menu."))
-            {
-                wet::options::SetMusicMode(mode);
-                if (mode)
-                    wet::music::Start();
-            }
-            if (mode)
-            {
-                int volume = wet::options::MusicVolume(), pick = volume;
-                Row("Volume");
-                ImGui::SliderInt("##musicvol", &pick, 0, 100, "%d%%");
-                if (pick != volume)
-                    wet::options::SetMusicVolume(pick);
-                bool shuffle = wet::options::MusicShuffle();
-                if (RowCheck("Shuffle", &shuffle))
-                {
-                    wet::options::SetMusicShuffle(shuffle);
-                    wet::music::Rescan();
-                }
-                auto st = wet::music::GetStatus();
-                Row("Now playing", "Media keys work too: next, previous, play / pause.");
-                if (st.tracks == 0)
-                    ImGui::TextDisabled("No songs yet - add MP3, M4A, FLAC, WAV or WMA files to the folder");
-                else
-                    ImGui::TextUnformatted(st.playing ? (st.paused ? ("(paused) " + st.title).c_str() : st.title.c_str())
-                                                      : "(waiting for the game's music)");
-                Row("");
-                if (ImGui::Button("Previous"))
-                    wet::music::Previous();
-                ImGui::SameLine();
-                if (ImGui::Button(st.paused ? "Play" : "Pause"))
-                    wet::music::TogglePause();
-                ImGui::SameLine();
-                if (ImGui::Button("Next"))
-                    wet::music::Next();
-                Row("Folder", "Change it in the launcher or wet.ini music_folder.");
-                ImGui::TextDisabled("%s (%d songs)", st.folder.c_str(), st.tracks);
-                Row("");
-                if (ImGui::Button("Open the folder"))
-                {
-#if XE_PLATFORM_WIN32
-                    std::error_code ec;
-                    std::filesystem::path folder = std::filesystem::u8path(st.folder);
-                    std::filesystem::create_directories(folder, ec);
-                    ShellExecuteW(nullptr, L"open", folder.wstring().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-#endif
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Look for new songs"))
-                    wet::music::Rescan();
-            }
-            ImGui::EndTable();
-        }
-
-        void TabDisplay()
-        {
-            if (!BeginRows("display"))
-                return;
-            bool fullscreen = s_window && s_window->window && s_window->window->IsFullscreen();
-            if (RowCheck("Fullscreen", &fullscreen, "Also F11."))
-            {
-                // Not while painting: switching resizes the swap chain the
-                // presenter is drawing into (that crashed in the driver).
-                s_window->app->CallInUIThreadDeferred([fullscreen] { s_window->window->SetFullscreen(fullscreen); });
-                wet::options::SetFullscreen(fullscreen);
-            }
-            {
-                static const char* kNames[] = { "720p (original)", "1440p", "2160p (4K)" };
-                int pick = wet::options::ResolutionScale() - 1;
-                if (RowCombo("Resolution", &pick, kNames, 3, "The game renders at this resolution; takes effect at the next start."))
-                    wet::options::SetResolutionScale(pick + 1);
-                if (wet::options::ResolutionScale() != wet::options::RunningResolutionScale())
-                    Note("Restart the game to change the resolution.");
-            }
-            bool wide = wet::options::Widescreen();
-            if (RowCheck("Widescreen / ultrawide", &wide, "Fills 21:9 and 32:9 screens with a wider view. Sharpest after a restart."))
-                wet::options::SetWidescreen(wide);
-            if (wide)
-            {
-                bool hud = wet::options::WidescreenHud();
-                if (RowCheck("HUD in the middle", &hud, "Keeps the HUD and menus 16:9 in the middle of a wider screen."))
-                    wet::options::SetWidescreenHud(hud);
-            }
-            {
-                int fov = wet::options::Fov(), pick = fov;
-                Row("Field of view", "Horizontal, at 16:9. 90 is the game's own.");
-                ImGui::SliderInt("##fov", &pick, 60, 130, "%d\xC2\xB0");
-                if (pick != fov)
-                    wet::options::SetFov(pick);
-            }
-            bool vsync = wet::options::Vsync();
-            if (RowCheck("V-Sync", &vsync, "No tearing. Turn off for G-Sync / FreeSync. Takes effect at the next start."))
-                wet::options::SetVsync(vsync);
-            ImGui::EndTable();
-        }
-
-        void TabGraphics()
-        {
-            if (!BeginRows("graphics"))
-                return;
-            int aa = wet::options::Antialiasing(), aaPick = aa;
-            int filter = wet::options::Filter(), filterPick = filter;
-            int sharp = wet::options::Sharpness(), sharpPick = sharp;
-            {
-                static const char* kNames[] = { "Off", "FXAA", "FXAA (extreme)", "SMAA (sharper)" };
-                RowCombo("Anti-aliasing", &aaPick, kNames, 4);
-            }
-            {
-                static const char* kNames[] = { "Bilinear", "AMD CAS (sharpen)", "AMD FSR (upscale)", "NVIDIA NIS (upscale)" };
-                RowCombo("Scaling", &filterPick, kNames, 4, "How the image is scaled to the window or screen.");
-            }
-            if (filterPick == 3)
-            {
-                Row("NIS sharpness");
-                ImGui::SliderInt("##nis", &sharpPick, 0, 100, "%d%%");
-                if (s_nisUnsupported)
-                    Note("NIS needs the Direct3D 12 renderer; AMD FSR is used instead.");
-            }
-            if (aaPick != aa || filterPick != filter || sharpPick != sharp)
-            {
-                wet::options::SetAntialiasing(aaPick);
-                wet::options::SetFilter(filterPick);
-                wet::options::SetSharpness(sharpPick);
-                ApplyPostProcessing();
-            }
-            {
-                int b = wet::options::Brightness(), c = wet::options::Contrast(), g = wet::options::Gamma(),
-                    sat = wet::options::Saturation();
-                int nb = b, nc = c, ng = g, ns = sat;
-                Row("Brightness");
-                ImGui::SliderInt("##brightness", &nb, -50, 50, "%d");
-                Row("Contrast");
-                ImGui::SliderInt("##contrast", &nc, 50, 150, "%d%%");
-                Row("Gamma");
-                ImGui::SliderInt("##gamma", &ng, 50, 200, "%d%%");
-                Row("Colour");
-                ImGui::SliderInt("##saturation", &ns, 0, 200, "%d%%");
-                if (nb != b || nc != c || ng != g || ns != sat)
-                {
-                    wet::options::SetColour(nb, nc, ng, ns);
-                    ApplyPostProcessing();
-                }
-                if (nb != 0 || nc != 100 || ng != 100 || ns != 100)
-                {
-                    if (ImGui::SmallButton("Reset picture"))
-                    {
-                        wet::options::SetColour(0, 100, 100, 100);
-                        ApplyPostProcessing();
-                    }
-                }
-            }
-            {
-                int grain = wet::options::FilmGrain(), pick = grain;
-                Row("Film grain");
-                ImGui::SliderInt("##grain", &pick, 0, 100, "%d%%");
-                if (pick != grain)
-                {
-                    wet::options::SetFilmGrain(pick);
-                    ApplyPostProcessing();
-                }
-            }
-            {
-                int outfit = wet::options::OutfitColour();
-                static const char* kOutfits[] = { "Original", "Red", "Blue", "Black", "White", "Green", "Purple", "Pink" };
-                if (RowCombo("Rubi's outfit", &outfit, kOutfits, 8, "Recolours her top and leather trousers (her skin, tattoos and hair stay as they are)."))
-                {
-                    wet::options::SetOutfitColour(outfit);
-                    wet::renderer::RecheckTextures();
-                }
-                int hair = wet::options::HairColour();
-                static const char* kHair[] = { "Original", "Blonde", "Platinum", "Red", "Pink", "Blue", "Purple", "Green", "Brown" };
-                if (RowCombo("Rubi's hair", &hair, kHair, 9, "Recolours her hair."))
-                {
-                    wet::options::SetHairColour(hair);
-                    wet::renderer::RecheckTextures();
-                }
-            }
-            bool aniso = wet::options::AnisotropicFiltering();
-            if (RowCheck("16x texture filtering", &aniso, "Sharper floors and walls seen at an angle; costs very little."))
-            {
-                wet::options::SetAnisotropicFiltering(aniso);
-                ApplyPostProcessing();
-            }
-            bool blur = wet::options::MotionBlur(), dof = wet::options::DepthOfField(), shake = wet::options::CameraShake();
-            if (RowCheck("Motion blur", &blur, "Off is also a little faster on slower graphics cards."))
-                wet::options::SetMotionBlur(blur);
-            if (RowCheck("Depth of field", &dof, "Off is also a little faster on slower graphics cards."))
-                wet::options::SetDepthOfField(dof);
-            if (RowCheck("Camera shake", &shake, "Including the shaky film effect that goes with it."))
-                wet::options::SetCameraShake(shake);
-            bool borders = wet::options::HideBorders();
-            if (RowCheck("Hide screen-edge frame", &borders, "The dark vignette / cinematic frame at the edges of the screen."))
-                wet::options::SetHideBorders(borders);
-            ImGui::EndTable();
-        }
-
-        void TabPerformance()
-        {
-            if (!BeginRows("performance"))
-                return;
-            {
-                // Choices, then "Custom" with a slider for any other rate.
-                static const int kRates[] = { 30, 40, 60, 120, 144, 165, 240, 360 };
-                int fps = wet::options::ConfiguredFps();
-                char monitor[40];
-                std::snprintf(monitor, sizeof(monitor), "Match monitor (%d Hz)", wet::options::MonitorRefreshRate());
-                const char* names[] = { monitor, "30 (original)", "40 (handheld)", "60", "120", "144", "165", "240", "360", "Custom" };
-                static bool custom = false;
-                int index = 9;
-                if (fps == 0)
-                    index = 0;
-                for (int i = 0; i < 8; i++)
-                    if (fps == kRates[i])
-                        index = i + 1;
-                if (custom)
-                    index = 9;
-                if (RowCombo("Frame rate", &index, names, 10, "The game's own speed is 30 FPS; higher rates keep game time correct."))
-                {
-                    custom = index == 9;
-                    if (index == 0)
-                        wet::options::SetFps(0);
-                    else if (index <= 8)
-                        wet::options::SetFps(kRates[index - 1]);
-                }
-                if (index == 9)
-                {
-                    int rate = fps ? fps : wet::options::MonitorRefreshRate(), pick = rate;
-                    Row("Custom rate");
-                    ImGui::SliderInt("##rate", &pick, 30, 360, "%d FPS");
-                    if (pick != rate)
-                        wet::options::SetFps(pick);
-                }
-                int running = wet::options::Fps(), wanted = fps ? fps : wet::options::MonitorRefreshRate();
-                if (running != wanted)
-                {
-                    char text[80];
-                    std::snprintf(text, sizeof(text), "A video or cutscene is playing: %d FPS until it ends.", running);
-                    Note(text);
-                }
-            }
-            bool videoMode = wet::options::VideoMode();
-            if (RowCheck("Videos at 30 FPS", &videoMode, "Avoids flicker in the game's videos."))
-                wet::options::SetVideoMode(videoMode);
-            bool cutsceneFps = wet::options::CutsceneFps30();
-            if (RowCheck("Cutscenes at 30 FPS", &cutsceneFps, "In-game cutscenes as on the console, which keeps speech in sync."))
-                wet::options::SetCutsceneFps30(cutsceneFps);
-            bool asyncShaders = wet::options::AsyncShaders();
-            if (RowCheck("Don't wait for shaders", &asyncShaders,
-                         "Less stutter the first time something is drawn; an object may appear a moment late instead."))
-            {
-                wet::options::SetAsyncShaders(asyncShaders);
-                ApplyPostProcessing();
-            }
-            bool adaptive = wet::options::AdaptiveWatch();
-            if (RowCheck("Fast memory tracking", &adaptive, "Turn off if textures or models glitch."))
-                wet::options::SetAdaptiveWatchOption(adaptive);
-            bool gpuWait = wet::options::GpuWait();
-            if (RowCheck("Low-CPU GPU wait", &gpuWait, "The render thread sleeps while it waits for the GPU instead of spinning."))
-                wet::options::SetGpuWait(gpuWait);
-            ImGui::EndTable();
-        }
-
-        void TabControls()
-        {
-            auto pads = wet::ConnectedControllers();
-            bool any = false;
-            for (size_t i = 0; i < pads.size(); i++)
-                if (!pads[i].empty())
-                {
-                    ImGui::TextDisabled("Player %zu", i + 1);
-                    ImGui::SameLine();
-                    ImGui::TextUnformatted(pads[i].c_str());
-                    any = true;
-                }
-            if (!any)
-                ImGui::TextDisabled("No controller connected - keyboard and mouse");
-            ImGui::Spacing();
-            if (BeginRows("controls"))
-            {
-                bool vibration = wet::options::Vibration();
-                if (RowCheck("Vibration", &vibration))
-                    wet::options::SetVibration(vibration);
-                bool aim = wet::options::MouseAim();
-                if (RowCheck("Mouse aim", &aim, "The mouse turns the camera and aims. F1 or Alt+Tab frees the cursor."))
-                    wet::options::SetMouseAim(aim);
-                int sens = wet::options::MouseSensitivity(), pick = sens;
-                Row("Mouse sensitivity");
-                ImGui::SliderInt("##sens", &pick, 1, 200);
-                if (pick != sens)
-                    wet::options::SetMouseSensitivity(pick);
-                bool invert = wet::options::MouseInvertY();
-                if (RowCheck("Invert mouse Y", &invert))
-                    wet::options::SetMouseInvertY(invert);
-                bool native = wet::options::MouseNative();
-                if (RowCheck("Native mouse look", &native,
-                             "The mouse turns the third-person camera directly by an angle (no stick dead zone, curve "
-                             "or speed limit). Off: the mouse goes through the right stick, as the game's own "
-                             "camera expects."))
-                    wet::options::SetMouseNative(native);
-                bool direct = wet::options::MouseDirect();
-                if (RowCheck("Direct mouse aim", &direct, "Outside the normal third-person camera (turrets, vehicles, menus): turns by how far the mouse moves, with no stick speed limit. Off: the mouse acts as a stick there."))
-                    wet::options::SetMouseDirect(direct);
-                ImGui::EndTable();
-            }
-            ImGui::Spacing();
-            DrawKeyboard();
-        }
-
-        void DrawSettings(ImGuiIO& io, float scale)
-        {
-            ApplyStyle(scale);
-            float em = ImGui::GetFontSize();
-            ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Appearing,
-                                    ImVec2(0.5f, 0.5f));
-            float width = std::min(em * 44, io.DisplaySize.x * 0.95f);
-            ImGui::SetNextWindowSizeConstraints(ImVec2(width, 0), ImVec2(width, io.DisplaySize.y * 0.9f));
-            bool open = true;
-            // Focus on opening, and after a controller press only if nothing has focus
-            // (taking it every press closed an open drop-down list).
-            if (!s_settingsShown || (s_padFocus && !ImGui::IsWindowFocused(ImGuiFocusedFlags_AnyWindow)))
-                ImGui::SetNextWindowFocus();   // so the controller drives this window
-            s_padFocus = false;
-            s_settingsShown = true;
-            if (!ImGui::Begin("WET Recompiled " WET_VERSION "###settings", &open,
-                              ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_AlwaysAutoResize))
-            {
-                ImGui::End();
-                return;
-            }
-            if (ImGui::BeginTabBar("tabs", ImGuiTabBarFlags_FittingPolicyResizeDown))
-            {
-                int tabIndex = 0;   // LB / RB select through s_tabRequest
-                auto tabFlags = [&]() { return s_tabRequest == tabIndex ? ImGuiTabItemFlags_SetSelected : 0; };
-                auto tabShown = [&]() { s_tabCurrent = tabIndex; };
-                if (ImGui::BeginTabItem("General", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabGeneral(); ImGui::EndTabItem(); }
-                tabIndex++;
-                if (ImGui::BeginTabItem("Display", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabDisplay(); ImGui::EndTabItem(); }
-                tabIndex++;
-                if (ImGui::BeginTabItem("Graphics", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabGraphics(); ImGui::EndTabItem(); }
-                tabIndex++;
-                if (ImGui::BeginTabItem("Performance", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabPerformance(); ImGui::EndTabItem(); }
-                tabIndex++;
-                if (ImGui::BeginTabItem("Controls", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); TabControls(); ImGui::EndTabItem(); }
-                tabIndex++;
-                if (ImGui::BeginTabItem("Achievements", nullptr, tabFlags())) { tabShown(); ImGui::Spacing(); DrawAchievements(scale); ImGui::EndTabItem(); }
-                tabIndex++;
-                s_tabCount = std::max(1, tabIndex);
-                s_tabRequest = -1;
-                ImGui::EndTabBar();
-            }
-
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::Spacing();
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextDisabled("Saved automatically  \xC2\xB7  F1 or Back + Start closes  \xC2\xB7  LB / RB: tabs");
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Handheld preset"))
-                ImGui::OpenPopup("Use the handheld preset?");
-            if (ImGui::BeginPopupModal("Use the handheld preset?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-            {
-                ImGui::TextUnformatted("For handheld PCs (Ryzen Z1 Extreme and similar):");
-                ImGui::TextDisabled("720p upscaled with AMD FSR, FXAA, 40 FPS, shaders built before play.");
-                ImGui::TextDisabled("The resolution changes at the next start.");
-                ImGui::Spacing();
-                if (ImGui::Button("Apply"))
-                {
-                    wet::options::ApplyHandheldPreset();
-                    ImGui::CloseCurrentPopup();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel"))
-                    ImGui::CloseCurrentPopup();
-                ImGui::EndPopup();
-            }
-            float quitWidth = ImGui::CalcTextSize("Quit to desktop").x + ImGui::GetStyle().FramePadding.x * 2;
-            ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - quitWidth);
-            ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0.55f, 0.12f, 0.13f, 1.0f));
-            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, ImVec4(0.75f, 0.17f, 0.18f, 1.0f));
-            if (ImGui::Button("Quit to desktop"))
-                ImGui::OpenPopup("Quit WET?");
-            ImGui::PopStyleColor(2);
-            if (ImGui::BeginPopupModal("Quit WET?", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
-            {
-                ImGui::TextUnformatted("Progress since the last checkpoint will be lost.");
-                ImGui::Spacing();
-                if (ImGui::Button("Quit", ImVec2(em * 7, 0)))
-                {
-                    wet::renderer_host::Log("Quit to desktop (settings)");
-                    wet::renderer_host::ExitProcess();
-                }
-                ImGui::SameLine();
-                if (ImGui::Button("Cancel", ImVec2(em * 7, 0)))
-                    ImGui::CloseCurrentPopup();
-                ImGui::EndPopup();
-            }
-            ImGui::End();
-            if (!open)
-                s_overlayOpen = false;
-        }
-
         double fps_ = 0;
         uint32_t fpsFrames_ = 0;
         std::chrono::steady_clock::time_point fpsStart_ = std::chrono::steady_clock::now();
@@ -1439,6 +723,36 @@ namespace
             s_overlay = new OverlayDialog(s_imgui.get());
     }
 
+    // What the F1 menu needs from here (gpu/f1_menu.cpp).
+    void SetUpMenu()
+    {
+        static std::vector<std::unique_ptr<xe::ui::ImmediateTexture>> textures;
+        wet::f1::Host host;
+        host.texture = [](int w, int h, const uint8_t* rgba) -> void* {
+            textures.push_back(s_immediateDrawer->CreateTexture(uint32_t(w), uint32_t(h), xe::ui::ImmediateTextureFilter::kLinear, false, rgba));
+            return textures.back().get();
+        };
+        host.icon = [](uint32_t imageId) -> void* { return AchievementIcon(imageId); };
+        host.fullscreen = [] { return s_window && s_window->window && s_window->window->IsFullscreen(); };
+        // Not while painting: switching resizes the swap chain the presenter is
+        // drawing into (that crashed in the driver).
+        host.setFullscreen = [](bool on) {
+            s_window->app->CallInUIThreadDeferred([on] { s_window->window->SetFullscreen(on); });
+        };
+        host.applyPicture = ApplyPostProcessing;
+        host.nisUnsupported = [] { return s_nisUnsupported; };
+        host.recheckTextures = [] { wet::renderer::RecheckTextures(); };
+        host.close = [] {
+            if (s_overlayOpen)
+                wet::renderer::ToggleOverlay();
+        };
+        host.quit = [] {
+            wet::renderer_host::Log("Quit to desktop (settings)");
+            wet::renderer_host::ExitProcess();
+        };
+        wet::f1::SetUp(std::move(host));
+    }
+
     // UI thread, after the presenter is attached.
     void SetUpOverlay()
     {
@@ -1451,6 +765,8 @@ namespace
         }
         s_immediateDrawer->SetPresenter(presenter);
         s_imgui = std::make_unique<xe::ui::ImGuiDrawer>(s_window->window.get(), 64);
+        wet::f1::LoadFonts(s_imgui->GetIO());   // before the font texture is built
+        SetUpMenu();
         s_imgui->SetPresenterAndImmediateDrawer(presenter, s_immediateDrawer.get());
         ApplyPostProcessing();
         if (wet::options::Fullscreen())

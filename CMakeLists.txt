@@ -175,10 +175,17 @@ include(cmake/sdl.cmake)
 # ---------------------------------------------------------------------------
 if(WIN32)
     enable_language(RC)
-    add_executable(WetLauncher WIN32 launcher/launcher.cpp launcher/launcher.rc)
+    add_executable(WetLauncher WIN32 launcher/launcher.cpp launcher/launcher.rc menu/menu.rc)
     set_target_properties(WetLauncher PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/runtime)
-    target_compile_definitions(WetLauncher PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN)
-    target_include_directories(WetLauncher PRIVATE ${WET_VERSION_INCLUDE} ${CMAKE_SOURCE_DIR}/runtime/src)
+    target_compile_definitions(WetLauncher PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN MENU_LAUNCHER)
+    file(GLOB WET_MENU_FILES CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/menu/art/* ${CMAKE_CURRENT_SOURCE_DIR}/menu/fonts/*.ttf)
+    set_source_files_properties(menu/menu.rc PROPERTIES OBJECT_DEPENDS "${WET_MENU_FILES}")
+    target_include_directories(WetLauncher PRIVATE ${WET_VERSION_INCLUDE} ${CMAKE_SOURCE_DIR}/runtime/src
+        ${CMAKE_SOURCE_DIR}/thirdparty/xenia/third_party/stb ${CMAKE_SOURCE_DIR}/thirdparty/xenia/third_party/imgui)
+    if(WET_HAVE_SDL)   # controllers in the launcher, as in the game
+        target_link_libraries(WetLauncher PRIVATE SDL2::SDL2-static)
+        target_compile_definitions(WetLauncher PRIVATE LAUNCHER_HAVE_SDL=1)
+    endif()
     target_link_libraries(WetLauncher PRIVATE comctl32 comdlg32 shell32 winhttp advapi32 winmm ole32 windowscodecs uuid dxgi)
     # Icon: launcher/wet.ico, or your own launcher/launcher.ico (not in git) instead.
     if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/launcher/launcher.ico)
