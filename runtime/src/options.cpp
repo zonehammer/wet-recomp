@@ -131,9 +131,11 @@ namespace wet::options
         }
     }
 
-    void Save()
+    namespace
     {
-        if (FILE* f = std::fopen(kFile, "w"))
+        std::string s_defaults;   // the options as written before wet.ini is read
+
+        void WriteTo(FILE* f)
         {
             std::fprintf(f, "# WET Recomp options (F1, or Back + Start on a controller, opens the settings overlay in game)\n");
             std::fprintf(f, "# fps: 30 (the game's own) up to 360, or 0 = match the monitor's refresh rate - F6 cycles in game\n");
@@ -233,12 +235,86 @@ namespace wet::options
             }
             std::fprintf(f, "fullscreen = %d\n", s_fullscreen.load());
             std::fprintf(f, "show_fps = %d\n", s_showFps.load());
+        }
+
+        std::string WrittenText()
+        {
+            std::string text;
+            if (FILE* t = std::tmpfile())
+            {
+                WriteTo(t);
+                std::rewind(t);
+                char buf[1024];
+                size_t n;
+                while ((n = std::fread(buf, 1, sizeof(buf), t)) > 0)
+                    text.append(buf, n);
+                std::fclose(t);
+            }
+            return text;
+        }
+
+        std::vector<std::string> Lines(const std::string& text)
+        {
+            std::vector<std::string> out;
+            for (size_t at = 0; at < text.size();)
+            {
+                size_t nl = std::min(text.find('\n', at), text.size());
+                out.push_back(text.substr(at, nl - at));
+                at = nl + 1;
+            }
+            return out;
+        }
+    }
+
+    void Save()
+    {
+        if (FILE* f = std::fopen(kFile, "w"))
+        {
+            WriteTo(f);
             std::fclose(f);
         }
     }
 
+    // F1 "Reset to defaults": every option back to its default, except key and mouse
+    // bindings, the display and the resolution, anti-aliasing and scaling chosen for
+    // the graphics card at the first start. The launcher's list: launcher.cpp, kOptions.
+    void ResetDefaults()
+    {
+        std::vector<std::string> def = Lines(s_defaults), cur = Lines(WrittenText());
+        if (def.empty() || def.size() != cur.size())
+        {
+            Log("Options: reset to defaults skipped (%zu / %zu lines)", def.size(), cur.size());
+            return;
+        }
+        static const char* kKeep[] = { "key_", "mouse_left", "mouse_right", "mouse_middle", "mouse_back", "mouse_forward",
+                                       "monitor", "music_folder", "fullscreen", "resolution_scale", "antialiasing", "filter" };
+        std::string text;
+        for (size_t i = 0; i < def.size(); i++)
+        {
+            bool keep = false;
+            for (const char* k : kKeep)
+                keep |= cur[i].rfind(k, 0) == 0;
+            text += (keep ? cur[i] : def[i]) + "\n";
+        }
+        if (FILE* f = std::fopen(kFile, "w"))
+        {
+            std::fputs(text.c_str(), f);
+            std::fclose(f);
+        }
+        const int scale = s_scaleRunning;   // the resolution only changes at a start
+        const bool vsync = s_vsyncRunning;
+        Load();
+        s_scaleRunning = scale;
+        renderer::SetResolutionScale(uint32_t(scale));
+        if (vsync != s_vsyncRunning)
+            renderer::SetVsync(s_vsyncRunning);
+        Log("Options: reset to defaults");
+    }
+
     void Load()
     {
+        if (s_defaults.empty())
+            s_defaults = WrittenText();
         FILE* f = std::fopen(kFile, "r");
         if (!f)
         {
@@ -451,6 +527,8 @@ namespace wet::options
     bool AsyncShaders() { return s_asyncShaders != 0; }
     bool ShaderPreload() { return s_shaderPreload != 0; }
     void SetAsyncShaders(bool v) { s_asyncShaders = v; Save(); }
+    void SetShaderPreload(bool v) { s_shaderPreload = v; Save(); }
+    void SetShaderCache(bool v) { s_shaderCache = v; Save(); }
     bool ShaderCache() { return s_shaderCache != 0; }
     bool MouseAim() { return s_mouseAim.load(std::memory_order_relaxed) != 0; }
     void SetMouseAim(bool v) { s_mouseAim = v; Save(); }

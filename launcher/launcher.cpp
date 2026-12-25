@@ -1,6 +1,6 @@
 // WET Launcher: a small settings window that edits wet.ini (the same file the
-// in-game F1 overlay uses) and starts WetRecomp.exe. Plain Win32 controls, no
-// dependencies. Keys it doesn't know are kept as they are.
+// in-game F1 overlay uses) and starts WetRecomp.exe. It is drawn by menu/menu.h, the same
+// menu as F1 in the game, into a bitmap (canvas.h). Keys it doesn't know are kept as they are.
 #ifndef UNICODE
 #define UNICODE
 #endif
@@ -10,6 +10,13 @@
 #include "gpu_info.h"
 #include "maintenance.h"
 #include "theme.h"
+#include "canvas.h"
+#include "pad.h"
+#include "../menu/bindings.h"
+#include "../menu/pages.h"
+#define STB_IMAGE_WRITE_STATIC
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#include "stb_image_write.h"
 #include <windows.h>
 #include <commdlg.h>
 #include <shlobj.h>
@@ -19,7 +26,6 @@
 #include <winhttp.h>
 #include <xinput.h>
 #include <mmsystem.h>
-#include <wincodec.h>
 
 #include <algorithm>
 #include <atomic>
@@ -28,6 +34,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -108,223 +115,136 @@ namespace
         }
     };
 
-    // ---- Controls ----
-    enum : int
-    {
-        kFps = 100, kResolution, kFullscreen, kShowFps,
-        kFilter, kSharpness, kSharpnessValue, kAntialiasing, kGrain, kGrainValue, kFov, kFovValue, kWidescreen,
-        kMouseAim, kSensitivity, kSensitivityValue, kInvertY, kVibration,
-        kShaderCache, kVideoMode, kPopups, kSkipIntro, kAniso, kSaveBackups, kMusicMode, kMusicVolume, kMusicVolumeValue, kMusicShuffle, kMusicFolder, kMusicFolderText, kMusicOpen, kOutfit, kHair, kBrightness, kBrightnessValue, kContrast, kContrastValue, kGamma, kGammaValue, kSaturation, kSaturationValue, kAsyncShaders, kShaderPreload, kMotionBlur, kDepthOfField, kCameraShake, kLanguage,
-        kStatus, kPlay, kSaves, kClearShaders, kKeyboard, kHandheld,
-        kVsync, kHideBorders, kWideHud, kMouseNative, kMouseDirect, kAdaptiveWatch, kCutscene30, kCheckUpdates, kReportBug, kUpdateText, kPrompts,
-        kMonitor, kPadTest, kAchievements,
-        kMenuOpenSaves = 500, kMenuBackup, kMenuImportZip, kMenuImportFolder, kMenuClearShaders, kMenuFreeSpace,
-        kKeyFirst = 300,                       // one combo per keybinds action
-        kKeysOk = kKeyFirst + wet::keybinds::kActionCount, kKeysReset, kKeysCancel,
-        kMouseFirst = 400,                     // one combo per mouse button
-    };
-
-    HWND s_window = nullptr, s_keysWindow = nullptr;
-    HFONT s_font = nullptr;
-    double s_scale = 1.0;
+    HWND s_window = nullptr;
     fs::path s_dir, s_iniPath, s_gameDir, s_hddDir;
     Ini s_ini;
 
-    // 0 = match the monitor; a rate from wet.ini that isn't listed gets its own item.
-    std::vector<int> s_fpsValues = { 30, 40, 60, 120, 144, 165, 240, 360, 0 };
-
-    int S(int v) { return int(v * s_scale + 0.5); }
-
-    HWND s_parent = nullptr;   // where Make() puts controls (the main window or the keyboard window)
-
-    int s_bannerHeight = 0;
-    constexpr int kEffectsRow = 26;    // logical pixels above the main window's controls (0 = no banner)
-
-    HWND Make(const wchar_t* cls, const wchar_t* text, DWORD style, int x, int y, int w, int h, int id)
-    {
-        if (s_parent == s_window)
-        {
-            // Everything below the Display / Graphics boxes moves down for the
-            // effects row at the bottom of those boxes.
-            if (y >= 176)
-                y += kEffectsRow;
-            y += s_bannerHeight;
-        }
-        HWND h_ = CreateWindowExW(0, cls, text, WS_CHILD | WS_VISIBLE | style, S(x), S(y), S(w), S(h), s_parent,
-                                  reinterpret_cast<HMENU>(intptr_t(id)), GetModuleHandleW(nullptr), nullptr);
-        SendMessageW(h_, WM_SETFONT, WPARAM(s_font), TRUE);
-        wet::theme::Style(h_);
-        return h_;
-    }
-
-    HWND Item(int id) { return GetDlgItem(s_window, id); }
-    HWND KeyItem(int id) { return GetDlgItem(s_keysWindow, id); }
-
     std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }
-
-    // ---- Keyboard bindings window ----
-    // Each action gets a list of the key names; a binding the list doesn't have
-    // (two keys, "Q, F") is shown as an extra item so it survives unchanged.
-    void SelectKey(int action, const std::string& value)
+    std::wstring FromUtf8(const std::string& s)
     {
-        HWND c = KeyItem(kKeyFirst + action);
-        SendMessageW(c, CB_RESETCONTENT, 0, 0);
-        SendMessageW(c, CB_ADDSTRING, 0, LPARAM(L"NONE"));
-        int sel = 0;
-        for (int k = 0; k < wet::keybinds::kKeyCount; k++)
-        {
-            SendMessageW(c, CB_ADDSTRING, 0, LPARAM(Wide(wet::keybinds::kKeys[k].name).c_str()));
-            if (value == wet::keybinds::kKeys[k].name)
-                sel = k + 1;
-        }
-        if (sel == 0 && value != "NONE" && !value.empty())
-        {
-            SendMessageW(c, CB_ADDSTRING, 0, LPARAM(Wide(value).c_str()));
-            sel = wet::keybinds::kKeyCount + 1;
-        }
-        SendMessageW(c, CB_SETCURSEL, WPARAM(sel), 0);
+        if (s.empty()) return {};
+        int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
+        std::wstring w(size_t(std::max(n, 0)), L'\0');
+        MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
+        return w;
+    }
+    std::string ToUtf8(const std::wstring& s)
+    {
+        if (s.empty()) return {};
+        int n = WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0, nullptr, nullptr);
+        std::string u(size_t(std::max(n, 0)), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, s.data(), int(s.size()), u.data(), n, nullptr, nullptr);
+        return u;
     }
 
-    std::string SelectedKey(int action)
+    // ---- The menu (menu/menu.h, the same one as F1 in the game) ----
+    menu::Menu s_menu(false);
+    menu::Bindings s_bindings;
+    std::unique_ptr<launcher::BitmapCanvas> s_canvas;
+    menu::Input s_input;             // gathered until the menu is next drawn
+    std::string s_updateNote;        // the update check's answer, on the Help page
+    bool s_testing = false;          // the controller test is open
+
+    constexpr UINT kUpdateResult = WM_APP + 1;   // lParam: new std::wstring*
+    constexpr UINT kLater = WM_APP + 2;          // lParam: new std::function<void()>*
+    constexpr UINT_PTR kTick = 1;
+
+    // What a button does runs once the menu has finished drawing: it may open a window or
+    // a message box, or change the pages.
+    std::function<void()> Later(std::function<void()> act)
     {
-        HWND c = KeyItem(kKeyFirst + action);
-        int sel = int(SendMessageW(c, CB_GETCURSEL, 0, 0));
-        wchar_t text[64] = {};
-        if (sel >= 0)
-            SendMessageW(c, CB_GETLBTEXT, WPARAM(sel), LPARAM(text));
-        std::string out;
-        for (wchar_t* p = text; *p; p++)
-            out += char(*p);
-        return out.empty() ? "NONE" : out;
+        return [act] { PostMessageW(s_window, kLater, 0, LPARAM(new std::function<void()>(act))); };
     }
 
-    // Mouse button combos: the controller button each one presses.
-    void SelectMouse(int button, const std::string& value)
+    // The menu's pictures and fonts are inside this exe (menu/menu.rc).
+    launcher::Bytes ReadAll(const fs::path& path)
     {
-        HWND c = KeyItem(kMouseFirst + button);
-        SendMessageW(c, CB_RESETCONTENT, 0, 0);
-        int sel = 0;
-        for (int i = 0; i < wet::keybinds::kPadChoiceCount; i++)
-        {
-            SendMessageW(c, CB_ADDSTRING, 0, LPARAM(Wide(wet::keybinds::kPadChoices[i].label).c_str()));
-            if (value == wet::keybinds::kPadChoices[i].name)
-                sel = i;
-        }
-        SendMessageW(c, CB_SETCURSEL, WPARAM(sel), 0);
+        std::ifstream f(path, std::ios::binary);
+        return launcher::Bytes(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    }
+    launcher::Bytes LoadArt(const std::string& name)
+    {
+        // Your own background: launcher_background.png / .jpg next to the launcher.
+        if (name == "back")
+            for (const char* own : { "launcher_background.png", "launcher_background.jpg" })
+                if (std::error_code ec; fs::exists(s_dir / own, ec))
+                    return ReadAll(s_dir / own);
+        std::wstring id = name.rfind("font_", 0) == 0 ? L"" : L"ART_";
+        for (char c : name)
+            id += c == '-' ? L'_' : wchar_t(towupper(wint_t(c)));
+        HMODULE self = GetModuleHandleW(nullptr);
+        HRSRC r = FindResourceW(self, id.c_str(), MAKEINTRESOURCEW(10));   // RT_RCDATA
+        HGLOBAL g = r ? LoadResource(self, r) : nullptr;
+        const uint8_t* p = g ? static_cast<const uint8_t*>(LockResource(g)) : nullptr;
+        return p ? launcher::Bytes(p, p + SizeofResource(self, r)) : launcher::Bytes();
+    }
+    // Folder names in other alphabets: Windows' own fonts.
+    std::vector<launcher::Bytes> OtherFonts()
+    {
+        std::vector<launcher::Bytes> out;
+        wchar_t dir[MAX_PATH] = {};
+        GetWindowsDirectoryW(dir, MAX_PATH);
+        for (const wchar_t* f : { L"segoeui.ttf", L"msyh.ttc", L"msgothic.ttc", L"malgun.ttf" })
+            out.push_back(ReadAll(fs::path(dir) / L"Fonts" / f));
+        return out;
     }
 
-    std::string SelectedMouse(int button)
+    void Redraw() { InvalidateRect(s_window, nullptr, FALSE); }
+    void DrawMenu()
     {
-        int sel = int(SendMessageW(KeyItem(kMouseFirst + button), CB_GETCURSEL, 0, 0));
-        return sel >= 0 && sel < wet::keybinds::kPadChoiceCount ? wet::keybinds::kPadChoices[sel].name : "NONE";
+        const menu::Input in = s_input;
+        s_input.moved = s_input.click = s_input.rightClick = false, s_input.wheel = 0;
+        s_input.up = s_input.dn = s_input.left = s_input.right = s_input.ok = s_input.back = s_input.prev = s_input.next = false;
+        s_canvas->Clear();
+        s_menu.Draw(*s_canvas, in, double(GetTickCount64()) / 1000);
+    }
+    void Act()   // something was pressed: act on it now
+    {
+        DrawMenu();
+        Redraw();
     }
 
-    void CloseKeys()
+    // ---- The options and what they are before you change them ----
+    struct Option { const char* key; int def; bool keep; };   // keep: "Reset to defaults" leaves it alone
+    const Option kOptions[] = {
+        { "fps", 30, false }, { "resolution_scale", 1, true }, { "fullscreen", 0, true }, { "show_fps", 0, false },
+        { "filter", 0, true }, { "sharpness", 50, false }, { "antialiasing", 0, true }, { "vsync", 0, false },
+        { "widescreen", 0, false }, { "widescreen_hud", 1, false }, { "fast_memory_tracking", 0, false }, { "fov", 90, false },
+        { "button_prompts", 0, false }, { "mouse_aim", 1, false }, { "mouse_sensitivity", 50, false }, { "mouse_invert_y", 0, false },
+        { "brightness", 0, false }, { "contrast", 100, false }, { "gamma", 100, false }, { "saturation", 100, false },
+        { "vibration", 1, false }, { "shader_cache", 1, false }, { "video_mode", 1, false }, { "achievement_popups", 1, false },
+        { "skip_intro", 1, false }, { "anisotropic_filtering", 1, false }, { "save_backups", 1, false },
+        { "async_shaders", 1, false }, { "shader_preload", 0, false }, { "language", 0, false },
+        { "film_grain", 100, false }, { "hide_borders", 0, false }, { "mouse_native", 1, false }, { "mouse_direct", 1, false },
+        { "cutscene_30fps", 1, false }, { "music_mode", 0, false }, { "music_volume", 80, false }, { "music_shuffle", 1, false },
+        { "outfit_colour", 0, false }, { "hair_colour", 0, false }, { "motion_blur", 1, false }, { "depth_of_field", 1, false },
+        { "camera_shake", 1, false }, { "gpu_wait", 1, false },
+    };
+    int Get(const char* key)
     {
-        if (!s_keysWindow)
-            return;
-        EnableWindow(s_window, TRUE);
-        DestroyWindow(s_keysWindow);
-        s_keysWindow = nullptr;
-        SetForegroundWindow(s_window);
+        for (const Option& o : kOptions)
+            if (!std::strcmp(o.key, key))
+                return s_ini.Get(key, o.def);
+        return s_ini.Get(key, 0);
+    }
+    std::function<int()> Reads(const char* key) { return [key] { return Get(key); }; }
+    std::function<void(int)> Writes(const char* key) { return [key](int v) { s_ini.Set(key, v); }; }
+
+    menu::Row Button(const char* name, const char* label, std::function<void()> act, const char* help)
+    {
+        return menu::Button(name, label, Later(std::move(act)), help);
     }
 
-    LRESULT CALLBACK KeysProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+    void SaveSettings()
     {
-        switch (msg)
-        {
-        case WM_COMMAND:
-            switch (LOWORD(wp))
-            {
-            case kKeysOk:
-                for (int i = 0; i < wet::keybinds::kActionCount; i++)
-                    s_ini.SetString(std::string("key_") + wet::keybinds::kActions[i].id, SelectedKey(i));
-                for (int b = 0; b < 5; b++)
-                    s_ini.SetString(wet::keybinds::kMouseButtons[b].id, SelectedMouse(b));
-                CloseKeys();
-                return 0;
-            case kKeysReset:
-                for (int i = 0; i < wet::keybinds::kActionCount; i++)
-                    SelectKey(i, wet::keybinds::kActions[i].fallback);
-                for (int b = 0; b < 5; b++)
-                    SelectMouse(b, wet::keybinds::kMouseButtons[b].fallback);
-                return 0;
-            case kKeysCancel:
-            case IDCANCEL:
-                CloseKeys();
-                return 0;
-            }
-            break;
-        case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLORBTN:
-        case WM_CTLCOLORLISTBOX:
-        case WM_CTLCOLOREDIT:
-        {
-            LRESULT r = 0;
-            wet::theme::CtlColor(msg, wp, lp, r);
-            return r;
-        }
-        case WM_NOTIFY:
-        {
-            LRESULT r = 0;
-            if (wet::theme::Notify(lp, r))
-                return r;
-            break;
-        }
-        case WM_CLOSE:
-            CloseKeys();
-            return 0;
-        }
-        return DefWindowProcW(hwnd, msg, wp, lp);
+        for (const Option& o : kOptions)
+            s_ini.Set(o.key, s_ini.Get(o.key, o.def));
+        if (!s_ini.Save(s_iniPath))
+            MessageBoxW(s_window, L"Could not save wet.ini.", L"WET Launcher", MB_ICONERROR);
     }
-
-    void OpenKeys()
-    {
-        if (s_keysWindow)
-            return;
-        constexpr int kRows = (wet::keybinds::kActionCount + 1) / 2;
-        constexpr int kMouseRows = 3;   // five mouse buttons, two per row, under a heading
-        RECT rc{ 0, 0, S(560), S(kRows * 30 + 64 + 28 + kMouseRows * 30) };
-        DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-        AdjustWindowRect(&rc, style, FALSE);
-        RECT owner;
-        GetWindowRect(s_window, &owner);
-        int w = rc.right - rc.left, h = rc.bottom - rc.top;
-        s_keysWindow = CreateWindowExW(WS_EX_DLGMODALFRAME, L"WetLauncherKeys", L"Keyboard and mouse bindings", style,
-                                       (owner.left + owner.right - w) / 2, (owner.top + owner.bottom - h) / 2, w, h,
-                                       s_window, nullptr, GetModuleHandleW(nullptr), nullptr);
-        wet::theme::DarkTitleBar(s_keysWindow);
-        s_parent = s_keysWindow;
-        for (int i = 0; i < wet::keybinds::kActionCount; i++)
-        {
-            int x = (i % 2) * 280 + 12, y = (i / 2) * 30 + 12;
-            Make(L"STATIC", Wide(wet::keybinds::kActions[i].label).c_str(), SS_LEFT, x, y + 3, 120, 18, 0);
-            Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, x + 124, y, 136, 300, kKeyFirst + i);
-            std::string key = std::string("key_") + wet::keybinds::kActions[i].id;
-            SelectKey(i, s_ini.GetString(key, wet::keybinds::kActions[i].fallback));
-        }
-        int my = kRows * 30 + 18;
-        Make(L"STATIC", L"Mouse buttons (each presses a controller button)", SS_LEFT, 12, my, 400, 18, 0);
-        for (int b = 0; b < 5; b++)
-        {
-            int x = (b % 2) * 280 + 12, y = my + 24 + (b / 2) * 30;
-            Make(L"STATIC", Wide(wet::keybinds::kMouseButtons[b].label).c_str(), SS_LEFT, x, y + 3, 120, 18, 0);
-            Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, x + 124, y, 136, 300, kMouseFirst + b);
-            SelectMouse(b, s_ini.GetString(wet::keybinds::kMouseButtons[b].id, wet::keybinds::kMouseButtons[b].fallback));
-        }
-        int by = my + 24 + kMouseRows * 30 + 4;
-        Make(L"BUTTON", L"Reset to defaults", BS_PUSHBUTTON | WS_TABSTOP, 12, by, 140, 28, kKeysReset);
-        Make(L"BUTTON", L"OK", BS_DEFPUSHBUTTON | WS_TABSTOP, 338, by, 100, 28, kKeysOk);
-        Make(L"BUTTON", L"Cancel", BS_PUSHBUTTON | WS_TABSTOP, 448, by, 100, 28, kKeysCancel);
-        s_parent = s_window;
-        EnableWindow(s_window, FALSE);
-        ShowWindow(s_keysWindow, SW_SHOW);
-    }
-
-    void Label(const wchar_t* text, int x, int y, int w = 110) { Make(L"STATIC", text, SS_LEFT, x, y + 3, w, 18, 0); }
 
     // ---- Your music: the folder (empty = "music" next to the game) ----
-    std::string s_musicFolder;
+    std::string s_musicFolder, s_musicText;   // s_musicText: the folder and its songs, on the Music page
 
     fs::path MusicFolder()
     {
@@ -347,8 +267,7 @@ namespace
             if (ext == L".mp3" || ext == L".m4a" || ext == L".aac" || ext == L".flac" || ext == L".wav" || ext == L".wma")
                 songs++;
         }
-        std::wstring text = folder.wstring() + L"  (" + std::to_wstring(songs) + L" songs)";
-        SetWindowTextW(Item(kMusicFolderText), text.c_str());
+        s_musicText = ToUtf8(folder.wstring()) + "  (" + std::to_string(songs) + " songs)";
     }
 
     void ChooseMusicFolder()
@@ -371,6 +290,7 @@ namespace
                 std::string utf8(size_t(std::max(n, 1)) - 1, '\0');
                 WideCharToMultiByte(CP_UTF8, 0, path, -1, utf8.data(), n, nullptr, nullptr);
                 s_musicFolder = utf8;
+                s_ini.SetString("music_folder", s_musicFolder);
                 CoTaskMemFree(path);
                 UpdateMusicFolder();
             }
@@ -379,47 +299,12 @@ namespace
         dlg->Release();
     }
 
-    HWND Combo(int id, int x, int y, int w, std::initializer_list<const wchar_t*> items, int selected)
+    void OpenMusicFolder()
     {
-        HWND c = Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, x, y, w, 200, id);
-        for (auto* item : items)
-            SendMessageW(c, CB_ADDSTRING, 0, LPARAM(item));
-        SendMessageW(c, CB_SETCURSEL, WPARAM(selected), 0);
-        return c;
-    }
-
-    HWND Check(int id, const wchar_t* text, int x, int y, bool on, int w = 250)
-    {
-        HWND c = Make(L"BUTTON", text, BS_AUTOCHECKBOX | WS_TABSTOP, x, y, w, 20, id);
-        SendMessageW(c, BM_SETCHECK, on ? BST_CHECKED : BST_UNCHECKED, 0);
-        return c;
-    }
-
-    void UpdateValueLabel(int sliderId, int labelId, const wchar_t* suffix)
-    {
-        int v = int(SendMessageW(Item(sliderId), TBM_GETPOS, 0, 0));
-        wchar_t text[32];
-        std::swprintf(text, 32, L"%d%s", v, suffix);
-        SetWindowTextW(Item(labelId), text);
-    }
-
-    void Slider(int id, int labelId, int x, int y, int w, int lo, int hi, int value, const wchar_t* suffix)
-    {
-        HWND t = Make(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, x, y, w, 24, id);
-        SendMessageW(t, TBM_SETRANGE, TRUE, MAKELPARAM(lo, hi));
-        SendMessageW(t, TBM_SETPAGESIZE, 0, 10);
-        SendMessageW(t, TBM_SETPOS, TRUE, value);
-        Make(L"STATIC", L"", SS_LEFT, x + w + 4, y + 3, 44, 18, labelId);
-        UpdateValueLabel(id, labelId, suffix);
-    }
-
-    // A section: a panel with an accent heading, painted by the window (theme.h).
-    void Group(const wchar_t* title, int x, int y, int w, int h)
-    {
-        if (y >= 176)
-            y += kEffectsRow;   // as Make() moves the controls below
-        y += s_bannerHeight;
-        wet::theme::AddSection(s_window, RECT{ S(x), S(y), S(x + w), S(y + h) }, title);
+        std::error_code ec;
+        fs::create_directories(MusicFolder(), ec);
+        ShellExecuteW(s_window, L"open", MusicFolder().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        UpdateMusicFolder();
     }
 
     // game/extracted above the launcher's folder (as WetRecomp.exe looks for it).
@@ -434,213 +319,6 @@ namespace
                 break;
         }
         return {};
-    }
-
-    // ---- Banner ----
-    // The picture across the top: launcher_banner.png / .jpg next to the
-    // launcher if you put one there, otherwise the game's own dashboard
-    // background, read from your disc (game\extracted\nxeart) when the
-    // launcher starts. Nothing of the game is stored with the launcher.
-    constexpr int kBannerWidth = 690, kBannerHeight = 150;
-    HBITMAP s_banner = nullptr;
-
-    std::vector<uint8_t> ReadAll(const fs::path& path)
-    {
-        std::ifstream f(path, std::ios::binary);
-        return std::vector<uint8_t>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
-    }
-
-    // nxebg.jpg from the disc's NXE art package (an STFS package whose file
-    // table and files are in consecutive 4 KB blocks).
-    std::vector<uint8_t> DashboardBackground()
-    {
-        if (s_gameDir.empty())
-            return {};
-        std::vector<uint8_t> d = ReadAll(s_gameDir / "nxeart");
-        if (d.size() < 0x10000 || (std::memcmp(d.data(), "PIRS", 4) && std::memcmp(d.data(), "LIVE", 4) &&
-                                   std::memcmp(d.data(), "CON ", 4)))
-            return {};
-        static const char kName[] = "nxebg.jpg";
-        for (size_t entry = 0x1000; entry + 0x40 <= d.size(); entry += 0x40)
-        {
-            if (std::memcmp(&d[entry], kName, sizeof(kName)))
-                continue;
-            size_t table = entry & ~size_t(0xFFF);   // the file table is block 0
-            size_t block = d[entry + 0x2F] | (d[entry + 0x30] << 8) | (d[entry + 0x31] << 16);
-            size_t size = (size_t(d[entry + 0x34]) << 24) | (d[entry + 0x35] << 16) | (d[entry + 0x36] << 8) |
-                          d[entry + 0x37];
-            size_t start = table + block * 0x1000;
-            if (size < 4 || start + size > d.size() || d[start] != 0xFF || d[start + 1] != 0xD8 ||
-                d[start + size - 2] != 0xFF || d[start + size - 1] != 0xD9)
-                return {};   // not stored in one piece: no banner rather than a broken one
-            return std::vector<uint8_t>(d.begin() + start, d.begin() + start + size);
-        }
-        return {};
-    }
-
-    // Decodes an image, crops it to the banner's shape (from the top, or the
-    // middle for your own picture) and scales it to width x height pixels.
-    HBITMAP DecodeBanner(const std::vector<uint8_t>& data, bool fromTop, int width, int height)
-    {
-        IWICImagingFactory* wic = nullptr;
-        if (data.empty() || FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER,
-                                                    IID_PPV_ARGS(&wic))))
-            return nullptr;
-        HBITMAP result = nullptr;
-        IWICStream* stream = nullptr;
-        IWICBitmapDecoder* decoder = nullptr;
-        IWICBitmapFrameDecode* frame = nullptr;
-        IWICFormatConverter* converter = nullptr;
-        IWICBitmapClipper* clipper = nullptr;
-        IWICBitmapScaler* scaler = nullptr;
-        UINT w = 0, h = 0;
-        if (SUCCEEDED(wic->CreateStream(&stream)) &&
-            SUCCEEDED(stream->InitializeFromMemory(const_cast<BYTE*>(data.data()), DWORD(data.size()))) &&
-            SUCCEEDED(wic->CreateDecoderFromStream(stream, nullptr, WICDecodeMetadataCacheOnDemand, &decoder)) &&
-            SUCCEEDED(decoder->GetFrame(0, &frame)) && SUCCEEDED(frame->GetSize(&w, &h)) && w && h &&
-            SUCCEEDED(wic->CreateFormatConverter(&converter)) &&
-            SUCCEEDED(converter->Initialize(frame, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr,
-                                            0.0, WICBitmapPaletteTypeCustom)))
-        {
-            // Largest part of the image with the banner's shape.
-            WICRect crop{ 0, 0, INT(w), INT(h) };
-            if (uint64_t(w) * height > uint64_t(h) * width)
-            {
-                crop.Width = INT(uint64_t(h) * width / height);
-                crop.X = (INT(w) - crop.Width) / 2;
-            }
-            else
-            {
-                crop.Height = INT(uint64_t(w) * height / width);
-                crop.Y = fromTop ? 0 : (INT(h) - crop.Height) / 2;
-            }
-            std::vector<uint8_t> pixels(size_t(width) * height * 4);
-            if (SUCCEEDED(wic->CreateBitmapClipper(&clipper)) && SUCCEEDED(clipper->Initialize(converter, &crop)) &&
-                SUCCEEDED(wic->CreateBitmapScaler(&scaler)) &&
-                // 4 = high-quality cubic (Windows 10; not in every SDK's headers).
-                (SUCCEEDED(scaler->Initialize(clipper, width, height, WICBitmapInterpolationMode(4))) ||
-                 SUCCEEDED(scaler->Initialize(clipper, width, height, WICBitmapInterpolationModeFant))) &&
-                SUCCEEDED(scaler->CopyPixels(nullptr, width * 4, UINT(pixels.size()), pixels.data())))
-            {
-                BITMAPINFO bi{};
-                bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
-                bi.bmiHeader.biWidth = width;
-                bi.bmiHeader.biHeight = -height;   // top-down
-                bi.bmiHeader.biPlanes = 1;
-                bi.bmiHeader.biBitCount = 32;
-                bi.bmiHeader.biCompression = BI_RGB;
-                void* bits = nullptr;
-                result = CreateDIBSection(nullptr, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
-                if (result && bits)
-                    std::memcpy(bits, pixels.data(), pixels.size());
-            }
-        }
-        for (IUnknown* u : std::initializer_list<IUnknown*>{ scaler, clipper, converter, frame, decoder, stream, wic })
-            if (u)
-                u->Release();
-        return result;
-    }
-
-    void LoadBanner()
-    {
-        for (const char* name : { "launcher_banner.png", "launcher_banner.jpg", "launcher_banner.jpeg" })
-            if (fs::exists(s_dir / name))
-                if ((s_banner = DecodeBanner(ReadAll(s_dir / name), false, S(kBannerWidth), S(kBannerHeight))))
-                    break;
-        if (!s_banner)
-            s_banner = DecodeBanner(DashboardBackground(), true, S(kBannerWidth), S(kBannerHeight));
-        s_bannerHeight = s_banner ? kBannerHeight : 0;
-    }
-
-    void PaintBanner(HWND hwnd)
-    {
-        PAINTSTRUCT ps;
-        HDC dc = BeginPaint(hwnd, &ps);
-        if (s_banner)
-        {
-            HDC mem = CreateCompatibleDC(dc);
-            HGDIOBJ old = SelectObject(mem, s_banner);
-            BitBlt(dc, 0, 0, S(kBannerWidth), S(kBannerHeight), mem, 0, 0, SRCCOPY);
-            SelectObject(mem, old);
-            DeleteDC(mem);
-        }
-        wet::theme::PaintSections(hwnd, dc, s_font, s_scale);
-        EndPaint(hwnd, &ps);
-    }
-
-    void UpdateStatus()
-    {
-        std::wstring text;
-        if (!fs::exists(s_dir / "WetRecomp.exe"))
-            text = L"WetRecomp.exe is missing - the launcher must be next to it.";
-        else if (s_gameDir.empty())
-            text = L"Game files not found: put your extracted disc in game\\extracted (with default.xex).";
-        else
-            text = L"Game files: " + s_gameDir.wstring();
-        SetWindowTextW(Item(kStatus), text.c_str());
-        EnableWindow(Item(kPlay), fs::exists(s_dir / "WetRecomp.exe") && !s_gameDir.empty());
-    }
-
-    bool Checked(int id) { return SendMessageW(Item(id), BM_GETCHECK, 0, 0) == BST_CHECKED; }
-    int Selected(int id) { return int(SendMessageW(Item(id), CB_GETCURSEL, 0, 0)); }
-    int Pos(int id) { return int(SendMessageW(Item(id), TBM_GETPOS, 0, 0)); }
-
-    std::string ChosenMonitor(int sel);
-
-    void SaveSettings()
-    {
-        int fps = Selected(kFps);
-        s_ini.Set("fps", s_fpsValues[fps < 0 ? 0 : size_t(fps)]);
-        s_ini.Set("resolution_scale", Selected(kResolution) + 1);
-        s_ini.Set("fullscreen", Checked(kFullscreen));
-        s_ini.Set("show_fps", Checked(kShowFps));
-        s_ini.Set("filter", Selected(kFilter));
-        s_ini.Set("sharpness", Pos(kSharpness));
-        s_ini.Set("antialiasing", Selected(kAntialiasing));
-        s_ini.Set("film_grain", Pos(kGrain));
-        s_ini.Set("fov", Pos(kFov));
-        s_ini.Set("widescreen", Checked(kWidescreen));
-        s_ini.Set("vsync", Checked(kVsync));
-        s_ini.Set("button_prompts", Selected(kPrompts));
-        s_ini.Set("hide_borders", Checked(kHideBorders));
-        s_ini.Set("widescreen_hud", Checked(kWideHud));
-        s_ini.Set("mouse_native", Checked(kMouseNative));
-        s_ini.Set("mouse_direct", Checked(kMouseDirect));
-        s_ini.Set("adaptive_watch", Checked(kAdaptiveWatch));
-        s_ini.Set("cutscene_30fps", Checked(kCutscene30));
-        s_ini.Set("mouse_aim", Checked(kMouseAim));
-        s_ini.Set("mouse_sensitivity", Pos(kSensitivity));
-        s_ini.Set("music_mode", int(SendMessageW(Item(kMusicMode), CB_GETCURSEL, 0, 0)));
-        s_ini.Set("outfit_colour", int(SendMessageW(Item(kOutfit), CB_GETCURSEL, 0, 0)));
-        s_ini.Set("hair_colour", int(SendMessageW(Item(kHair), CB_GETCURSEL, 0, 0)));
-        s_ini.Set("music_volume", Pos(kMusicVolume));
-        s_ini.Set("brightness", Pos(kBrightness));
-        s_ini.Set("contrast", Pos(kContrast));
-        s_ini.Set("gamma", Pos(kGamma));
-        s_ini.Set("saturation", Pos(kSaturation));
-        s_ini.Set("music_shuffle", Checked(kMusicShuffle));
-        s_ini.SetString("music_folder", s_musicFolder);
-        s_ini.Set("mouse_invert_y", Checked(kInvertY));
-        s_ini.Set("vibration", Checked(kVibration));
-        s_ini.Set("shader_cache", Checked(kShaderCache));
-        s_ini.Set("video_mode", Checked(kVideoMode));
-        s_ini.Set("achievement_popups", Checked(kPopups));
-        s_ini.Set("skip_intro", Checked(kSkipIntro));
-        s_ini.Set("anisotropic_filtering", Checked(kAniso));
-        s_ini.Set("save_backups", Checked(kSaveBackups));
-        s_ini.Set("async_shaders", Checked(kAsyncShaders));
-        s_ini.Set("shader_preload", Checked(kShaderPreload));
-        s_ini.Set("motion_blur", Checked(kMotionBlur));
-        {
-            static const int kLanguageIds[] = { 0, 1, 3, 4, 5, 6 };
-            int pick = Selected(kLanguage);
-            s_ini.Set("language", kLanguageIds[pick >= 0 && pick < 6 ? pick : 0]);
-        }
-        s_ini.Set("depth_of_field", Checked(kDepthOfField));
-        s_ini.Set("camera_shake", Checked(kCameraShake));
-        s_ini.SetString("monitor", ChosenMonitor(Selected(kMonitor)));
-        if (!s_ini.Save(s_iniPath))
-            MessageBoxW(s_window, L"Could not save wet.ini.", L"WET Launcher", MB_ICONERROR);
     }
 
     void Play()
@@ -918,19 +596,6 @@ namespace
                     L"WET Launcher", ok ? MB_ICONINFORMATION : MB_ICONWARNING);
     }
 
-    // A small menu under a button.
-    int ButtonMenu(int buttonId, std::initializer_list<std::pair<int, const wchar_t*>> items)
-    {
-        HMENU menu = CreatePopupMenu();
-        for (auto& [id, text] : items)
-            AppendMenuW(menu, id ? MF_STRING : MF_SEPARATOR, id, text);
-        RECT r;
-        GetWindowRect(Item(buttonId), &r);
-        int pick = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN, r.left, r.bottom, 0, s_window, nullptr);
-        DestroyMenu(menu);
-        return pick;
-    }
-
     void OpenSaves()
     {
         std::error_code ec;
@@ -958,7 +623,7 @@ namespace
     }
 
     // ---- Update check: the latest release on GitHub vs. this build ----
-    constexpr UINT kUpdateResult = WM_APP + 1;   // lParam: new std::wstring*
+    bool s_checking = false;
 
     std::string HttpsGet(const wchar_t* host, const wchar_t* path)
     {
@@ -1067,8 +732,10 @@ namespace
             UpdateNow();
             return;
         }
-        SetWindowTextW(Item(kUpdateText), L"Checking...");
-        EnableWindow(Item(kCheckUpdates), FALSE);
+        if (s_checking)
+            return;
+        s_checking = true;
+        s_updateNote.clear();
         std::thread([] {
             std::string json = HttpsGet(L"api.github.com", L"/repos/zonehammer/wet-recomp/releases/latest");
             std::wstring* text = new std::wstring;
@@ -1170,16 +837,12 @@ namespace
     }
 
     // ---- Monitor choice (wet.ini monitor = \\.\DISPLAYn; empty = the main display) ----
-    std::vector<std::wstring> s_monitors;   // device names, in the combo's order after "Main display"
+    std::vector<std::wstring> s_monitors;   // device names, in the list's order after "Main display"
+    std::vector<std::string> s_monitorNames{ "Main display" };
 
-    void FillMonitors(HWND combo, const std::string& chosen)
+    void FindMonitors()
     {
-        struct Ctx { HWND combo; const std::string* chosen; int sel; };
-        Ctx c{ combo, &chosen, 0 };
-        SendMessageW(combo, CB_ADDSTRING, 0, LPARAM(L"Main display"));
-        s_monitors.clear();
-        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM p) -> BOOL {
-            auto* c = reinterpret_cast<Ctx*>(p);
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR m, HDC, LPRECT, LPARAM) -> BOOL {
             MONITORINFOEXW info{};
             info.cbSize = sizeof(info);
             if (!GetMonitorInfoW(m, &info)) return TRUE;
@@ -1187,74 +850,51 @@ namespace
             mode.dmSize = sizeof(mode);
             EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode);
             std::wstring name = info.szDevice;
-            std::wstring shortName = name.substr(name.find_last_of(L'\\') + 1);   // DISPLAY2
             wchar_t text[160];
-            std::swprintf(text, 160, L"%ls: %ldx%ld, %lu Hz%ls", shortName.c_str(), info.rcMonitor.right - info.rcMonitor.left,
-                          info.rcMonitor.bottom - info.rcMonitor.top, mode.dmDisplayFrequency,
+            std::swprintf(text, 160, L"%ls: %ldx%ld, %lu Hz%ls", name.substr(name.find_last_of(L'\\') + 1).c_str(),
+                          info.rcMonitor.right - info.rcMonitor.left, info.rcMonitor.bottom - info.rcMonitor.top, mode.dmDisplayFrequency,
                           (info.dwFlags & MONITORINFOF_PRIMARY) ? L" (main)" : L"");
-            SendMessageW(c->combo, CB_ADDSTRING, 0, LPARAM(text));
             s_monitors.push_back(name);
-            std::wstring want(c->chosen->begin(), c->chosen->end());
-            if (!want.empty() && _wcsicmp(want.c_str(), name.c_str()) == 0)
-                c->sel = int(s_monitors.size());
+            s_monitorNames.push_back(ToUtf8(text));
             return TRUE;
-        }, reinterpret_cast<LPARAM>(&c));
-        SendMessageW(combo, CB_SETCURSEL, WPARAM(c.sel), 0);
+        }, 0);
     }
-
-    std::string ChosenMonitor(int sel)
+    int ChosenMonitor()
     {
-        if (sel <= 0 || size_t(sel) > s_monitors.size()) return {};
-        const std::wstring& w = s_monitors[size_t(sel) - 1];
-        return std::string(w.begin(), w.end());   // \\.\DISPLAYn: ASCII
+        const std::wstring want = Wide(s_ini.GetString("monitor", ""));
+        for (size_t i = 0; i < s_monitors.size() && !want.empty(); i++)
+            if (_wcsicmp(want.c_str(), s_monitors[i].c_str()) == 0)
+                return int(i) + 1;
+        return 0;
     }
-
-    // ---- Small tool windows: achievements, controller test ----
-    HWND s_toolWindow = nullptr;
-
-    HWND OpenTool(const wchar_t* cls, const wchar_t* title, int w, int h)
+    void ChooseMonitor(int sel)
     {
-        if (s_toolWindow)
-            DestroyWindow(s_toolWindow);
-        RECT rc{ 0, 0, S(w), S(h) };
-        DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU;
-        AdjustWindowRect(&rc, style, FALSE);
-        RECT owner;
-        GetWindowRect(s_window, &owner);
-        int ww = rc.right - rc.left, hh = rc.bottom - rc.top;
-        s_toolWindow = CreateWindowExW(0, cls, title, style, (owner.left + owner.right - ww) / 2,
-                                       (owner.top + owner.bottom - hh) / 2, ww, hh, s_window, nullptr,
-                                       GetModuleHandleW(nullptr), nullptr);
-        wet::theme::DarkTitleBar(s_toolWindow);
-        return s_toolWindow;
+        std::string name;
+        if (sel > 0 && size_t(sel) <= s_monitors.size())
+            for (wchar_t c : s_monitors[size_t(sel) - 1])
+                name += char(c);   // \\.\DISPLAYn: ASCII
+        s_ini.SetString("monitor", name);
     }
 
-    std::wstring FromUtf8(const std::string& s)
-    {
-        if (s.empty()) return {};
-        int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), nullptr, 0);
-        std::wstring w(size_t(std::max(n, 0)), L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, s.data(), int(s.size()), w.data(), n);
-        return w;
-    }
-
+    // ---- Achievements ----
     // The game writes <hdd>/achievements_list.txt (tab-separated: id, gamerscore,
     // unlocked, unlock time, secret, name, description).
+    std::vector<menu::Row> s_awards;
+
     void OpenAchievements()
     {
         std::ifstream in(s_hddDir / "achievements_list.txt");
         if (!in)
         {
-            MessageBoxW(s_window, L"No achievements list yet: start the game once and it is written.", L"WET Launcher",
-                        MB_ICONINFORMATION);
+            s_menu.notice = "No achievements list yet: start the game once and it is written.";
             return;
         }
-        struct Row { std::wstring name, desc, when; int points; bool unlocked; };
-        std::vector<Row> rows;
+        std::vector<menu::Row> rows;
         int got = 0, total = 0, pts = 0, totalPts = 0;
         std::string line;
         while (std::getline(in, line))
         {
+            if (!line.empty() && line.back() == '\r') line.pop_back();
             if (line.empty() || line[0] == '#') continue;
             std::vector<std::string> f;
             size_t a = 0;
@@ -1262,14 +902,14 @@ namespace
                 f.push_back(line.substr(a, b - a));
             f.push_back(line.substr(a));
             if (f.size() < 7) continue;
-            Row r;
-            r.points = std::atoi(f[1].c_str());
-            r.unlocked = f[2] == "1";
-            r.name = FromUtf8(f[5]);
-            r.desc = FromUtf8(f[6]);
-            if (!f[6].empty() && f[6].back() == '\r') r.desc.pop_back();
+            const int points = std::atoi(f[1].c_str());
+            const bool unlocked = f[2] == "1";
+            menu::Row r;
+            r.kind = menu::Kind::Award;
+            r.name = f[5], r.sub = f[6], r.dim = !unlocked;
+            r.text = std::to_string(points) + " G";
             unsigned long long t = std::strtoull(f[3].c_str(), nullptr, 10);
-            if (r.unlocked && t)
+            if (unlocked && t)
             {
                 // A FILETIME (100 ns since 1601) or a Unix time.
                 FILETIME ft;
@@ -1280,90 +920,54 @@ namespace
                 SYSTEMTIME st, local;
                 FileTimeToSystemTime(&ft, &st);
                 SystemTimeToTzSpecificLocalTime(nullptr, &st, &local);
-                wchar_t d[64];
-                std::swprintf(d, 64, L"%04d-%02d-%02d", local.wYear, local.wMonth, local.wDay);
-                r.when = d;
+                char d[64];
+                std::snprintf(d, 64, "%04d-%02d-%02d     ", local.wYear, local.wMonth, local.wDay);
+                r.text = d + r.text;
             }
-            else if (r.unlocked)
-                r.when = L"yes";
             total++;
-            totalPts += r.points;
-            if (r.unlocked) { got++; pts += r.points; }
+            totalPts += points;
+            if (unlocked) { got++; pts += points; }
             rows.push_back(std::move(r));
         }
-        std::stable_sort(rows.begin(), rows.end(), [](const Row& x, const Row& y) { return x.unlocked > y.unlocked; });
-        wchar_t title[128];
-        std::swprintf(title, 128, L"Achievements: %d of %d, %d of %d G", got, total, pts, totalPts);
-        HWND w = OpenTool(L"WetLauncherTool", title, 640, 420);
-        HWND list = CreateWindowExW(WS_EX_CLIENTEDGE, WC_LISTVIEWW, L"", WS_CHILD | WS_VISIBLE | LVS_REPORT | LVS_NOSORTHEADER,
-                                    S(8), S(8), S(624), S(404), w, nullptr, GetModuleHandleW(nullptr), nullptr);
-        wet::theme::Style(list);
-        SendMessageW(list, WM_SETFONT, WPARAM(s_font), TRUE);
-        ListView_SetExtendedListViewStyle(list, LVS_EX_FULLROWSELECT);
-        const struct { const wchar_t* name; int width; } cols[] = {
-            { L"Achievement", 170 }, { L"Description", 300 }, { L"G", 40 }, { L"Unlocked", 90 },
-        };
-        for (int i = 0; i < 4; i++)
-        {
-            LVCOLUMNW c{};
-            c.mask = LVCF_TEXT | LVCF_WIDTH;
-            c.pszText = const_cast<wchar_t*>(cols[i].name);
-            c.cx = S(cols[i].width);
-            ListView_InsertColumn(list, i, &c);
-        }
-        for (size_t i = 0; i < rows.size(); i++)
-        {
-            LVITEMW item{};
-            item.mask = LVIF_TEXT;
-            item.iItem = int(i);
-            item.pszText = rows[i].name.data();
-            ListView_InsertItem(list, &item);
-            ListView_SetItemText(list, int(i), 1, rows[i].desc.data());
-            std::wstring p = std::to_wstring(rows[i].points);
-            ListView_SetItemText(list, int(i), 2, p.data());
-            ListView_SetItemText(list, int(i), 3, rows[i].when.data());
-        }
-        ShowWindow(w, SW_SHOW);
+        std::stable_sort(rows.begin(), rows.end(), [](const menu::Row& x, const menu::Row& y) { return x.dim < y.dim; });
+        s_awards = std::move(rows);
+        char help[128];
+        std::snprintf(help, 128, "%d of %d unlocked, %d of %d G.", got, total, pts, totalPts);
+        s_menu.Open({ "achievements", "Achievements", help, [] { return s_awards; } });
     }
 
-    // Controller test: XInput pads (Xbox and compatible) and other game
-    // controllers (DirectInput / WinMM: PlayStation pads and the like), live.
+    // ---- Controller test ----
+    // XInput pads and other game controllers (DirectInput / WinMM: PlayStation pads and the like), live.
     typedef DWORD(WINAPI* XInputGetStateFn)(DWORD, XINPUT_STATE*);
     XInputGetStateFn s_xinput = nullptr;
-    constexpr UINT_PTR kPadTimer = 1;
-    constexpr int kPadText = 900;
 
-    std::wstring PadReport()
+    std::vector<menu::Row> PadReport()
     {
-        std::wstring out;
-        bool any = false;
+        std::vector<menu::Row> out;
+        char text[200];
         if (s_xinput)
             for (DWORD i = 0; i < 4; i++)
             {
                 XINPUT_STATE st{};
                 if (s_xinput(i, &st) != ERROR_SUCCESS) continue;
-                any = true;
                 const XINPUT_GAMEPAD& g = st.Gamepad;
-                static const struct { WORD bit; const wchar_t* name; } buttons[] = {
-                    { XINPUT_GAMEPAD_A, L"A" }, { XINPUT_GAMEPAD_B, L"B" }, { XINPUT_GAMEPAD_X, L"X" },
-                    { XINPUT_GAMEPAD_Y, L"Y" }, { XINPUT_GAMEPAD_LEFT_SHOULDER, L"LB" },
-                    { XINPUT_GAMEPAD_RIGHT_SHOULDER, L"RB" }, { XINPUT_GAMEPAD_BACK, L"Back" },
-                    { XINPUT_GAMEPAD_START, L"Start" }, { XINPUT_GAMEPAD_LEFT_THUMB, L"L-stick" },
-                    { XINPUT_GAMEPAD_RIGHT_THUMB, L"R-stick" }, { XINPUT_GAMEPAD_DPAD_UP, L"Up" },
-                    { XINPUT_GAMEPAD_DPAD_DOWN, L"Down" }, { XINPUT_GAMEPAD_DPAD_LEFT, L"Left" },
-                    { XINPUT_GAMEPAD_DPAD_RIGHT, L"Right" },
+                static const struct { WORD bit; const char* name; } buttons[] = {
+                    { XINPUT_GAMEPAD_A, "A" }, { XINPUT_GAMEPAD_B, "B" }, { XINPUT_GAMEPAD_X, "X" },
+                    { XINPUT_GAMEPAD_Y, "Y" }, { XINPUT_GAMEPAD_LEFT_SHOULDER, "LB" },
+                    { XINPUT_GAMEPAD_RIGHT_SHOULDER, "RB" }, { XINPUT_GAMEPAD_BACK, "Back" },
+                    { XINPUT_GAMEPAD_START, "Start" }, { XINPUT_GAMEPAD_LEFT_THUMB, "L-stick" },
+                    { XINPUT_GAMEPAD_RIGHT_THUMB, "R-stick" }, { XINPUT_GAMEPAD_DPAD_UP, "Up" },
+                    { XINPUT_GAMEPAD_DPAD_DOWN, "Down" }, { XINPUT_GAMEPAD_DPAD_LEFT, "Left" },
+                    { XINPUT_GAMEPAD_DPAD_RIGHT, "Right" },
                 };
-                std::wstring pressed;
+                std::string pressed;
                 for (auto& b : buttons)
-                    if (g.wButtons & b.bit) pressed += std::wstring(pressed.empty() ? L"" : L" ") + b.name;
-                wchar_t line[400];
-                std::swprintf(line, 400,
-                              L"Xbox controller %lu\r\n   Left stick %+5.2f %+5.2f    Right stick %+5.2f %+5.2f\r\n"
-                              L"   Triggers  LT %3d%%  RT %3d%%\r\n   Buttons: %ls\r\n\r\n",
-                              i + 1, g.sThumbLX / 32767.0, g.sThumbLY / 32767.0, g.sThumbRX / 32767.0,
-                              g.sThumbRY / 32767.0, g.bLeftTrigger * 100 / 255, g.bRightTrigger * 100 / 255,
-                              pressed.empty() ? L"-" : pressed.c_str());
-                out += line;
+                    if (g.wButtons & b.bit) pressed += std::string(pressed.empty() ? "" : " ") + b.name;
+                out.push_back(menu::Note("Controller " + std::to_string(i + 1), pressed.empty() ? "connected" : pressed));
+                std::snprintf(text, 200, "%+.2f  %+.2f      %+.2f  %+.2f", g.sThumbLX / 32767.0, g.sThumbLY / 32767.0, g.sThumbRX / 32767.0, g.sThumbRY / 32767.0);
+                out.push_back(menu::Note("Left and right stick", text));
+                std::snprintf(text, 200, "%d%%      %d%%", g.bLeftTrigger * 100 / 255, g.bRightTrigger * 100 / 255);
+                out.push_back(menu::Note("Left and right trigger", text));
             }
         // Other controllers (WinMM also lists XInput pads: skip ones with the XInput name).
         UINT n = joyGetNumDevs();
@@ -1376,63 +980,18 @@ namespace
             joyGetDevCapsW(i, &caps, sizeof(caps));
             std::wstring name = caps.szPname;
             if (name.find(L"XINPUT") != std::wstring::npos || name.find(L"Xbox") != std::wstring::npos) continue;
-            any = true;
-            std::wstring pressed;
+            std::string pressed;
             for (int b = 0; b < 32; b++)
-                if (ji.dwButtons & (1u << b)) pressed += (pressed.empty() ? L"" : L" ") + std::to_wstring(b + 1);
+                if (ji.dwButtons & (1u << b)) pressed += (pressed.empty() ? "" : " ") + std::to_string(b + 1);
             auto axis = [](DWORD v, UINT lo, UINT hi) { return hi > lo ? (int(v) - int(lo)) * 2.0 / (hi - lo) - 1.0 : 0.0; };
-            wchar_t line[400];
-            std::swprintf(line, 400,
-                          L"%ls (game controller %u)\r\n   Axes X %+5.2f  Y %+5.2f  Z %+5.2f  R %+5.2f\r\n"
-                          L"   Buttons: %ls\r\n\r\n",
-                          name.empty() ? L"Controller" : name.c_str(), i + 1, axis(ji.dwXpos, caps.wXmin, caps.wXmax),
-                          axis(ji.dwYpos, caps.wYmin, caps.wYmax), axis(ji.dwZpos, caps.wZmin, caps.wZmax),
-                          axis(ji.dwRpos, caps.wRmin, caps.wRmax), pressed.empty() ? L"-" : pressed.c_str());
-            out += line;
+            out.push_back(menu::Note(name.empty() ? "Game controller" : ToUtf8(name), pressed.empty() ? "connected" : pressed));
+            std::snprintf(text, 200, "%+.2f  %+.2f      %+.2f  %+.2f", axis(ji.dwXpos, caps.wXmin, caps.wXmax),
+                          axis(ji.dwYpos, caps.wYmin, caps.wYmax), axis(ji.dwZpos, caps.wZmin, caps.wZmax), axis(ji.dwRpos, caps.wRmin, caps.wRmax));
+            out.push_back(menu::Note("Axes", text));
         }
-        if (!any)
-            out = L"No controller found. Connect one (USB or Bluetooth) - it shows up here within a second.";
-        else
-            out += L"The game reads PlayStation and other controllers through SDL, with the Xbox layout.";
+        if (out.empty())
+            out.push_back(menu::Note("No controller found. Connect one by USB or Bluetooth."));
         return out;
-    }
-
-    LRESULT CALLBACK ToolProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
-    {
-        switch (msg)
-        {
-        case WM_TIMER:
-            if (wp == kPadTimer)
-            {
-                std::wstring text = PadReport();
-                wchar_t old[2048] = {};
-                GetDlgItemTextW(hwnd, kPadText, old, 2048);
-                if (text != old)
-                    SetDlgItemTextW(hwnd, kPadText, text.c_str());
-            }
-            return 0;
-        case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLORBTN:
-        case WM_CTLCOLORLISTBOX:
-        case WM_CTLCOLOREDIT:
-        {
-            LRESULT r = 0;
-            wet::theme::CtlColor(msg, wp, lp, r);
-            return r;
-        }
-        case WM_NOTIFY:
-        {
-            LRESULT r = 0;
-            if (wet::theme::Notify(lp, r))
-                return r;
-            break;
-        }
-        case WM_DESTROY:
-            KillTimer(hwnd, kPadTimer);
-            if (hwnd == s_toolWindow) s_toolWindow = nullptr;
-            return 0;
-        }
-        return DefWindowProcW(hwnd, msg, wp, lp);
     }
 
     void OpenPadTest()
@@ -1440,259 +999,252 @@ namespace
         if (!s_xinput)
             if (HMODULE x = LoadLibraryW(L"xinput1_4.dll"); x || (x = LoadLibraryW(L"xinput9_1_0.dll")))
                 s_xinput = reinterpret_cast<XInputGetStateFn>(reinterpret_cast<void*>(GetProcAddress(x, "XInputGetState")));
-        HWND w = OpenTool(L"WetLauncherTool", L"Controller test", 460, 300);
-        HWND t = CreateWindowExW(0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | SS_LEFT, S(12), S(10), S(436), S(280), w,
-                                 reinterpret_cast<HMENU>(intptr_t(kPadText)), GetModuleHandleW(nullptr), nullptr);
-        HFONT mono = CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY,
-                                 FIXED_PITCH, L"Consolas");
-        SendMessageW(t, WM_SETFONT, WPARAM(mono), TRUE);
-        SetWindowTextW(t, PadReport().c_str());
-        SetTimer(w, kPadTimer, 50, nullptr);
-        ShowWindow(w, SW_SHOW);
+        s_testing = true;
+        s_menu.Open({ "controller", "Controller", "Press the buttons to try them. Hold B for a second, or press Esc, to go back.", PadReport });
     }
 
-    void BuildControls()
+    // ---- What the launcher line at the foot says ----
+    void UpdateStatus()
     {
-        const Ini& ini = s_ini;
-        // Display
-        Group(L"Display", 10, 8, 330, 164 + kEffectsRow);
-        Label(L"Frame rate", 22, 30);
-        int fps = ini.Get("fps", 30), fpsIndex = -1;
-        for (size_t i = 0; i < s_fpsValues.size(); i++)
-            if (s_fpsValues[i] == fps)
-                fpsIndex = int(i);
-        HWND fpsCombo = Combo(kFps, 140, 28, 186,
-                              { L"30 (original)", L"40 (handheld)", L"60", L"120", L"144", L"165", L"240", L"360", L"Match monitor" }, 0);
-        if (fpsIndex < 0)
-        {
-            // A custom rate from wet.ini: keep it as its own choice.
-            std::wstring text = std::to_wstring(fps) + L" (wet.ini)";
-            SendMessageW(fpsCombo, CB_ADDSTRING, 0, LPARAM(text.c_str()));
-            s_fpsValues.push_back(fps);
-            fpsIndex = int(s_fpsValues.size()) - 1;
-        }
-        SendMessageW(fpsCombo, CB_SETCURSEL, WPARAM(fpsIndex), 0);
-        Label(L"Resolution", 22, 60);
-        Combo(kResolution, 140, 58, 186, { L"720p (original)", L"1440p", L"2160p (4K)" },
-              std::min(std::max(ini.Get("resolution_scale", 1), 1), 3) - 1);
-        Check(kFullscreen, L"Fullscreen", 22, 90, ini.Get("fullscreen", 0) != 0, 140);
-        Check(kShowFps, L"Show FPS counter", 170, 90, ini.Get("show_fps", 0) != 0, 160);
-        Check(kVideoMode, L"Videos at 30 FPS", 22, 114, ini.Get("video_mode", 1) != 0, 140);
-        Check(kSkipIntro, L"Skip intro movies", 170, 114, ini.Get("skip_intro", 1) != 0, 160);
-        Check(kWidescreen, L"Widescreen / ultrawide", 22, 140, ini.Get("widescreen", 0) != 0, 146);
-        Check(kAniso, L"16x texture filtering", 170, 140, ini.Get("anisotropic_filtering", 1) != 0, 160);
+        s_menu.canPlay = false;
+        if (!fs::exists(s_dir / "WetRecomp.exe"))
+            s_menu.status = "WetRecomp.exe is missing: the launcher must be next to it.";
+        else if (s_gameDir.empty())
+            s_menu.status = "Game files not found: put your extracted disc in game\\extracted (with default.xex).";
+        else
+            s_menu.status = "Game files: " + ToUtf8(s_gameDir.wstring()), s_menu.canPlay = true;
+    }
 
-        // Graphics
-        Group(L"Graphics", 350, 8, 330, 164 + kEffectsRow);
-        Label(L"Scaling", 362, 30, 90);
-        Combo(kFilter, 460, 28, 206, { L"Bilinear", L"AMD CAS (sharpen)", L"AMD FSR (upscale)", L"NVIDIA NIS (upscale)" },
-              std::min(std::max(ini.Get("filter", 0), 0), 3));
-        Label(L"NIS sharpness", 362, 60, 90);
-        Slider(kSharpness, kSharpnessValue, 456, 58, 160, 0, 100, ini.Get("sharpness", 50), L"%");
-        Label(L"Anti-aliasing", 362, 88, 90);
-        Combo(kAntialiasing, 460, 86, 206, { L"Off", L"FXAA", L"FXAA (extreme)", L"SMAA (sharper)" },
-              std::min(std::max(ini.Get("antialiasing", 0), 0), 3));
-        Label(L"Film grain", 362, 116, 90);
-        Slider(kGrain, kGrainValue, 456, 114, 160, 0, 100, ini.Get("film_grain", 100), L"%");
-        Label(L"Field of view", 362, 144, 90);
-        Slider(kFov, kFovValue, 456, 142, 160, 60, 130, std::min(std::max(ini.Get("fov", 90), 60), 130), L"\u00B0");
-        {
-            static const int kLanguageIds[] = { 0, 1, 3, 4, 5, 6 };
-            int lang = ini.Get("language", 0), pick = 0;
-            for (int i = 0; i < 6; i++)
-                if (kLanguageIds[i] == lang)
-                    pick = i;
-            Label(L"Language", 22, 170);
-            Combo(kLanguage, 140, 168, 186,
-                  { L"Automatic (Windows)", L"English", L"Deutsch", L"Fran\u00E7ais", L"Espa\u00F1ol", L"Italiano" }, pick);
-        }
-        Check(kMotionBlur, L"Motion blur", 362, 170, ini.Get("motion_blur", 1) != 0, 96);
-        Check(kDepthOfField, L"Depth of field", 462, 170, ini.Get("depth_of_field", 1) != 0, 104);
-        Check(kCameraShake, L"Camera shake", 570, 170, ini.Get("camera_shake", 1) != 0, 104);
+    // Handheld PCs (Ryzen Z1 Extreme class): 720p + FSR, FXAA, 40 FPS with V-Sync, shaders built first.
+    void HandheldPreset()
+    {
+        const std::pair<const char*, int> kPreset[] = { { "resolution_scale", 1 }, { "filter", 2 }, { "antialiasing", 1 }, { "fps", 40 }, { "vsync", 1 },
+                                                        { "async_shaders", 1 }, { "shader_preload", 1 }, { "shader_cache", 1 }, { "gpu_wait", 1 } };
+        for (auto& [key, value] : kPreset)
+            s_ini.Set(key, value);
+        SaveSettings();
+        s_menu.notice = "Handheld settings are on: 720p with AMD FSR, FXAA, 40 FPS, V-Sync, shaders built before play.";
+    }
 
-        // Controls
-        Group(L"Controls", 10, 180, 330, 178);
-        Check(kMouseAim, L"Mouse aim (WASD + mouse)", 22, 200, ini.Get("mouse_aim", 1) != 0, 200);
-        Check(kInvertY, L"Invert Y", 230, 200, ini.Get("mouse_invert_y", 0) != 0, 100);
-        Label(L"Mouse sensitivity", 22, 230);
-        Slider(kSensitivity, kSensitivityValue, 136, 228, 150, 1, 200, ini.Get("mouse_sensitivity", 50), L"");
-        Check(kVibration, L"Vibration", 22, 256, ini.Get("vibration", 1) != 0, 84);
-        Label(L"Outfit", 110, 256, 38);
-        Combo(kOutfit, 148, 254, 80, { L"Original", L"Red", L"Blue", L"Black", L"White", L"Green", L"Purple", L"Pink" },
-              std::min(std::max(ini.Get("outfit_colour", 0), 0), 7));
-        Label(L"Hair", 234, 256, 28);
-        Combo(kHair, 262, 254, 72, { L"Original", L"Blonde", L"Platinum", L"Red", L"Pink", L"Blue", L"Purple", L"Green", L"Brown" },
-              std::min(std::max(ini.Get("hair_colour", 0), 0), 8));
-        Label(L"Prompts", 22, 284, 56);
-        Combo(kPrompts, 80, 282, 128, { L"Automatic", L"Xbox", L"PlayStation", L"Keyboard / mouse" },
-              std::min(std::max(ini.Get("button_prompts", 0), 0), 3));
-        Make(L"BUTTON", L"Key / mouse...", BS_PUSHBUTTON | WS_TABSTOP, 216, 278, 110, 26, kKeyboard);
-        Check(kMouseNative, L"Native mouse look (no stick dead zone or speed limit)", 22, 312, ini.Get("mouse_native", 1) != 0, 310);
-        Check(kMouseDirect, L"Direct mouse aim on turrets, vehicles and menus", 22, 334, ini.Get("mouse_direct", 1) != 0, 310);
+    menu::Pages s_pages;
 
-        // Other
-        Group(L"Other", 350, 180, 330, 178);
-        Check(kShaderCache, L"Shader cache (less stutter after the first time)", 362, 196, ini.Get("shader_cache", 1) != 0, 310);
-        Check(kAsyncShaders, L"Don't wait for new shaders (objects may pop in)", 362, 216, ini.Get("async_shaders", 1) != 0, 310);
-        Check(kShaderPreload, L"Build all cached shaders before starting (slower start)", 362, 236, ini.Get("shader_preload", 0) != 0, 310);
-        Check(kPopups, L"Achievement pop-ups", 362, 256, ini.Get("achievement_popups", 1) != 0, 150);
-        Check(kSaveBackups, L"Back up saves at start", 517, 256, ini.Get("save_backups", 1) != 0, 155);
-        Make(L"BUTTON", L"Saves \u25BE", BS_PUSHBUTTON | WS_TABSTOP, 362, 278, 145, 26, kSaves);
-        Make(L"BUTTON", L"Clean up \u25BE", BS_PUSHBUTTON | WS_TABSTOP, 517, 278, 150, 26, kClearShaders);
-        Check(kAdaptiveWatch, L"Fast memory tracking (off if textures or models glitch)", 362, 312, ini.Get("adaptive_watch", 1) != 0, 310);
-        Check(kCutscene30, L"Cutscenes at 30 FPS (keeps speech in sync)", 362, 334, ini.Get("cutscene_30fps", 1) != 0, 310);
-
-        // Screen
-        Group(L"Screen", 10, 366, 330, 122);
-        Check(kVsync, L"V-Sync: no tearing (off for G-Sync / FreeSync)", 22, 386, ini.Get("vsync", 0) != 0, 310);
-        Check(kHideBorders, L"Hide the dark frame at the screen edges", 22, 408, ini.Get("hide_borders", 0) != 0, 310);
-        Check(kWideHud, L"Widescreen: keep the HUD 16:9 in the middle", 22, 430, ini.Get("widescreen_hud", 1) != 0, 310);
-        Label(L"Monitor", 22, 458, 56);
-        FillMonitors(Make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL, 80, 456, 246, 200, kMonitor),
-                     ini.GetString("monitor", ""));
-
-        // Help
-        Group(L"Help", 350, 366, 330, 122);
-        Make(L"BUTTON", L"Check for updates", BS_PUSHBUTTON | WS_TABSTOP, 362, 386, 145, 26, kCheckUpdates);
-        Make(L"BUTTON", L"Report a bug...", BS_PUSHBUTTON | WS_TABSTOP, 517, 386, 150, 26, kReportBug);
-        Make(L"BUTTON", L"Controller test...", BS_PUSHBUTTON | WS_TABSTOP, 362, 416, 145, 26, kPadTest);
-        Make(L"BUTTON", L"Achievements...", BS_PUSHBUTTON | WS_TABSTOP, 517, 416, 150, 26, kAchievements);
-        Make(L"STATIC", L"", SS_LEFT, 362, 450, 305, 32, kUpdateText);
-
-        // Your music (the runtime's music.cpp)
-        Group(L"Your music", 10, 496, 670, 64);
-        Label(L"Play your songs", 22, 516, 100);
-        Combo(kMusicMode, 124, 514, 196, { L"Off (the game's music)", L"When the game plays music", L"All the time" },
-              std::min(std::max(ini.Get("music_mode", 0), 0), 2));
-        Label(L"Volume", 22, 540, 60);
-        Slider(kMusicVolume, kMusicVolumeValue, 80, 538, 150, 0, 100, ini.Get("music_volume", 80), L"%");
-        Check(kMusicShuffle, L"Shuffle", 270, 540, ini.Get("music_shuffle", 1) != 0, 70);
-        s_musicFolder = ini.GetString("music_folder", "");
-        Make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS, 362, 518, 305, 18, kMusicFolderText);
-        Make(L"BUTTON", L"Choose folder...", BS_PUSHBUTTON | WS_TABSTOP, 362, 536, 145, 24, kMusicFolder);
-        Make(L"BUTTON", L"Open folder", BS_PUSHBUTTON | WS_TABSTOP, 517, 536, 150, 24, kMusicOpen);
-        UpdateMusicFolder();
-
-        // Picture (applied with the game's gamma ramp; 0 / 100% = as the game has it)
-        Group(L"Picture", 10, 568, 670, 64);
-        auto clampIni = [&](const char* key, int def, int lo, int hi) {
-            return std::min(std::max(ini.Get(key, def), lo), hi);
+    void BuildMenu()
+    {
+        using menu::Row;
+        s_menu.version = std::string(WET_VERSION).substr(0, std::string(WET_VERSION).find(' '));   // the plain number; the commit is in the bug report
+        s_menu.play = Later(Play);
+        s_menu.handheld = [] {
+            s_menu.Ask({ "Use the handheld preset?",
+                         { "For handheld PCs (Ryzen Z1 Extreme and similar): 720p with AMD FSR, FXAA,", "40 FPS, V-Sync on, and shaders built before play." },
+                         "Apply", Later(HandheldPreset) });
         };
-        Label(L"Brightness", 22, 586, 72);
-        Slider(kBrightness, kBrightnessValue, 96, 584, 190, -50, 50, clampIni("brightness", 0, -50, 50), L"");
-        Label(L"Contrast", 22, 610, 72);
-        Slider(kContrast, kContrastValue, 96, 608, 190, 50, 150, clampIni("contrast", 100, 50, 150), L"%");
-        Label(L"Gamma", 362, 586, 56);
-        Slider(kGamma, kGammaValue, 420, 584, 200, 50, 200, clampIni("gamma", 100, 50, 200), L"%");
-        Label(L"Colour", 362, 610, 56);
-        Slider(kSaturation, kSaturationValue, 420, 608, 200, 0, 200, clampIni("saturation", 100, 0, 200), L"%");
+        s_menu.busy = [] { return s_bindings.Waiting(); };
+        s_bindings.key = [](int i) { return s_ini.GetString(std::string("key_") + wet::keybinds::kActions[i].id, wet::keybinds::kActions[i].fallback); };
+        s_bindings.setKey = [](int i, const std::string& v) { s_ini.SetString(std::string("key_") + wet::keybinds::kActions[i].id, v); };
+        s_bindings.mouse = [](int b) { return s_ini.GetString(wet::keybinds::kMouseButtons[b].id, wet::keybinds::kMouseButtons[b].fallback); };
+        s_bindings.setMouse = [](int b, const std::string& v) { s_ini.SetString(wet::keybinds::kMouseButtons[b].id, v); };
+        s_bindings.down = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
 
-        wet::theme::SetDim(Make(L"STATIC", L"", SS_LEFT | SS_PATHELLIPSIS, 12, 646, 400, 18, kStatus));
-        Make(L"BUTTON", L"Handheld preset", BS_PUSHBUTTON | WS_TABSTOP, 420, 640, 140, 32, kHandheld);
-        wet::theme::SetPrimary(Make(L"BUTTON", L"PLAY", BS_DEFPUSHBUTTON | WS_TABSTOP, 570, 640, 110, 32, kPlay));
-        UpdateStatus();
+        s_pages.get = Get;
+        s_pages.set = [](const char* key, int v) { s_ini.Set(key, v); };
+        s_pages.keyBindings = Later([] {
+            s_menu.Open({ "key-bindings", "Key bindings", "Which key or mouse button does what.", [] { return s_bindings.Rows(); } });
+        });
+        s_menu.sections = s_pages.All();
+        auto& all = s_menu.sections;
+        // What only the launcher has, on the same pages.
+        auto add = [&all](const std::string& id, bool first, std::function<std::vector<Row>()> more) {
+            for (auto& s : all)
+                if (s.id == id)
+                    s.rows = [rows = s.rows, first, more] {
+                        std::vector<Row> a = first ? more() : rows(), b = first ? rows() : more();
+                        a.insert(a.end(), std::make_move_iterator(b.begin()), std::make_move_iterator(b.end()));
+                        return a;
+                    };
+        };
+        add("general", false, [] {
+            return std::vector<Row>{
+                Button("Saves", "Manage", [] {
+                    s_menu.Open({ "saves", "Saves", "Back up your saves, or bring them in from another PC.", [] {
+                        return std::vector<Row>{
+                            Button("Saves folder", "Open", OpenSaves, "Shows the folder with your saves and achievements."),
+                            Button("Back up", "Save as", BackupSaves, "Puts your saves and achievements in one zip file."),
+                            Button("Import a backup", "Choose", [] { ImportSaves(true); }, "Brings saves back from such a zip file. The current ones are backed up first."),
+                            Button("Import a folder", "Choose", [] { ImportSaves(false); }, "Brings saves in from another PC or from Xenia. The current ones are backed up first."),
+                        };
+                    } });
+                }, "Open the saves folder, back your saves up, or import them."),
+                Button("Clean up", "Choose", [] {
+                    s_menu.Open({ "clean-up", "Clean up", "Free up disk space, or start the shader cache afresh.", [] {
+                        return std::vector<Row>{
+                            Button("Disk space", "Free up", FreeSpace, "Deletes what only building the game needed. You are asked first."),
+                            Button("Shader cache", "Clear", ClearShaders, "It is rebuilt as you play. You are asked first."),
+                        };
+                    } });
+                }, "Free up disk space, or clear the shader cache."),
+            };
+        });
+        add("display", true, [] {
+            return std::vector<Row>{ menu::List("Monitor", s_monitorNames, ChosenMonitor, ChooseMonitor, "The screen the game opens on.") };
+        });
+        add("controls", false, [] {
+            return std::vector<Row>{ Button("Controller test", "Open", OpenPadTest, "Shows what the game sees from your controllers.") };
+        });
+        all.push_back({ "music", "Music", "Your own songs in place of the game's music.", [] {
+            std::vector<Row> rows{
+                menu::List("Play your songs", { "Off", "With the game's music", "All the time" }, Reads("music_mode"), Writes("music_mode"),
+                     "A new song each time the game's music starts, or one after another. Turn the game's own music down in its options."),
+                menu::Slide("Volume", 0, 100, "%", Reads("music_volume"), Writes("music_volume"), "How loud your songs play."),
+                menu::Check("Shuffle", Reads("music_shuffle"), Writes("music_shuffle"), "Plays your songs in a random order."),
+                Button("Music folder", "Choose", ChooseMusicFolder, "Where your MP3, M4A, FLAC, WAV or WMA files are."),
+                Button("Open the folder", "Open", OpenMusicFolder, "Put your songs in here."),
+                menu::Note(s_musicText),
+            };
+            return rows;
+        } });
+        all.push_back({ "help", "Help", "Updates, bug reports and your achievements.", [] {
+            std::vector<Row> rows{
+                Button("Updates", s_updateAvailable ? "Update now" : s_checking ? "Checking..." : "Check", CheckForUpdates, "Looks for a new release on GitHub."),
+                Button("Report a bug", "Open", ReportBug, "Gathers the logs and opens the bug report page."),
+                Button("Achievements", "Show", OpenAchievements, "What you have unlocked so far."),
+                Button("All options", "Reset", [] {
+                    s_menu.Ask({ "Reset all options?",
+                                 { "Every option goes back to its default.", "Kept: key bindings, monitor, fullscreen, resolution, anti-aliasing and scaling." },
+                                 "Reset", [] {
+                                     for (const Option& o : kOptions)
+                                         if (!o.keep)
+                                             s_ini.Set(o.key, o.def);
+                                     s_pages.customFps = false;
+                                     s_menu.notice = "The options are back to their defaults.";
+                                 }, true });
+                }, "Puts the options back to how they came."),
+            };
+            if (!s_updateNote.empty())
+                rows.push_back(menu::Note(s_updateNote));
+            return rows;
+        } });
+    }
+
+    // ---- The window ----
+    // The page keeps its 16:9 shape; a window of another shape has black beside it.
+    void Paint(HWND hwnd)
+    {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT r;
+        GetClientRect(hwnd, &r);
+        if (r.right > 0 && r.bottom > 0)
+        {
+            s_canvas->Resize(r.right, r.bottom);
+            DrawMenu();
+            BITMAPINFO bi{};
+            bi.bmiHeader.biSize = sizeof(bi.bmiHeader);
+            bi.bmiHeader.biWidth = r.right;
+            bi.bmiHeader.biHeight = -r.bottom;
+            bi.bmiHeader.biPlanes = 1;
+            bi.bmiHeader.biBitCount = 32;
+            SetDIBitsToDevice(dc, 0, 0, DWORD(r.right), DWORD(r.bottom), 0, 0, 0, UINT(r.bottom), s_canvas->Pixels(), &bi, DIB_RGB_COLORS);
+        }
+        EndPaint(hwnd, &ps);
+    }
+
+    void Mouse(LPARAM lp)
+    {
+        s_input.x = s_canvas->UnitX(short(LOWORD(lp))), s_input.y = s_canvas->UnitY(short(HIWORD(lp)));
     }
 
     LRESULT CALLBACK WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     {
         switch (msg)
         {
-        case WM_HSCROLL:
-            if (HWND(lp) == Item(kSharpness)) UpdateValueLabel(kSharpness, kSharpnessValue, L"%");
-            else if (HWND(lp) == Item(kGrain)) UpdateValueLabel(kGrain, kGrainValue, L"%");
-            else if (HWND(lp) == Item(kFov)) UpdateValueLabel(kFov, kFovValue, L"\u00B0");
-            else if (HWND(lp) == Item(kSensitivity)) UpdateValueLabel(kSensitivity, kSensitivityValue, L"");
-            else if (HWND(lp) == Item(kMusicVolume)) UpdateValueLabel(kMusicVolume, kMusicVolumeValue, L"%");
-            else if (HWND(lp) == Item(kBrightness)) UpdateValueLabel(kBrightness, kBrightnessValue, L"");
-            else if (HWND(lp) == Item(kContrast)) UpdateValueLabel(kContrast, kContrastValue, L"%");
-            else if (HWND(lp) == Item(kGamma)) UpdateValueLabel(kGamma, kGammaValue, L"%");
-            else if (HWND(lp) == Item(kSaturation)) UpdateValueLabel(kSaturation, kSaturationValue, L"%");
+        case WM_PAINT: Paint(hwnd); return 0;
+        case WM_ERASEBKGND: return 1;
+        case WM_SIZE: Redraw(); return 0;
+        case WM_GETMINMAXINFO:
+            reinterpret_cast<MINMAXINFO*>(lp)->ptMinTrackSize = { 800, 480 };
             return 0;
-        case WM_COMMAND:
-            switch (LOWORD(wp))
-            {
-            case kPlay: Play(); return 0;
-            case kHandheld:
-                // Handheld PCs (Ryzen Z1 Extreme class): 720p + FSR, FXAA, 40 FPS, shaders built first.
-                SendMessageW(Item(kResolution), CB_SETCURSEL, 0, 0);
-                SendMessageW(Item(kFilter), CB_SETCURSEL, 2, 0);
-                SendMessageW(Item(kAntialiasing), CB_SETCURSEL, 1, 0);
-                for (size_t i = 0; i < s_fpsValues.size(); i++)
-                    if (s_fpsValues[i] == 40)
-                        SendMessageW(Item(kFps), CB_SETCURSEL, WPARAM(i), 0);
-                SendMessageW(Item(kAsyncShaders), BM_SETCHECK, BST_CHECKED, 0);
-                SendMessageW(Item(kShaderPreload), BM_SETCHECK, BST_CHECKED, 0);
-                SendMessageW(Item(kShaderCache), BM_SETCHECK, BST_CHECKED, 0);
-                s_ini.Set("gpu_wait", 1);
-                SaveSettings();
-                MessageBoxW(s_window, L"Handheld settings applied: 720p upscaled with AMD FSR, FXAA, 40 FPS, "
-                            L"shaders built before play.",
-                            L"Handheld preset", MB_OK | MB_ICONINFORMATION);
-                return 0;
-            case kMusicFolder: ChooseMusicFolder(); return 0;
-            case kMusicOpen:
-            {
-                std::error_code ec;
-                fs::create_directories(MusicFolder(), ec);
-                ShellExecuteW(s_window, L"open", MusicFolder().c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-                UpdateMusicFolder();
-                return 0;
-            }
-            case kSaves:
-                switch (ButtonMenu(kSaves, { { kMenuOpenSaves, L"Open the saves folder" },
-                                             { 0, nullptr },
-                                             { kMenuBackup, L"Back up saves and achievements..." },
-                                             { kMenuImportZip, L"Import saves from a backup (.zip)..." },
-                                             { kMenuImportFolder, L"Import saves from a folder (Xenia, another PC)..." } }))
-                {
-                case kMenuOpenSaves: OpenSaves(); break;
-                case kMenuBackup: BackupSaves(); break;
-                case kMenuImportZip: ImportSaves(true); break;
-                case kMenuImportFolder: ImportSaves(false); break;
-                }
-                return 0;
-            case kClearShaders:
-                switch (ButtonMenu(kClearShaders, { { kMenuFreeSpace, L"Free up disk space..." },
-                                                    { kMenuClearShaders, L"Clear the shader cache..." } }))
-                {
-                case kMenuFreeSpace: FreeSpace(); break;
-                case kMenuClearShaders: ClearShaders(); break;
-                }
-                return 0;
-            case kKeyboard: OpenKeys(); return 0;
-            case kCheckUpdates: CheckForUpdates(); return 0;
-            case kReportBug: ReportBug(); return 0;
-            case kPadTest: OpenPadTest(); return 0;
-            case kAchievements: OpenAchievements(); return 0;
-            case IDCANCEL: DestroyWindow(hwnd); return 0;
-            }
-            break;
-        case WM_CTLCOLORSTATIC:
-        case WM_CTLCOLORBTN:
-        case WM_CTLCOLORLISTBOX:
-        case WM_CTLCOLOREDIT:
+        case WM_MOUSEMOVE:
         {
-            LRESULT r = 0;
-            wet::theme::CtlColor(msg, wp, lp, r);
-            return r;
-        }
-        case WM_NOTIFY:
-        {
-            LRESULT r = 0;
-            if (wet::theme::Notify(lp, r))
-                return r;
-            break;
-        }
-        case WM_PAINT:
-            PaintBanner(hwnd);
+            const float x = s_input.x, y = s_input.y;
+            Mouse(lp);
+            if (x == s_input.x && y == s_input.y)
+                return 0;   // Windows also sends these when only what is under the mouse changed
+            s_input.moved = true;
+            s_input.down = (wp & MK_LBUTTON) != 0;
+            TRACKMOUSEEVENT t{ sizeof(t), TME_LEAVE, hwnd, 0 };
+            TrackMouseEvent(&t);
+            Redraw();
             return 0;
+        }
+        case WM_MOUSELEAVE:
+            s_input.x = s_input.y = -1;
+            Redraw();
+            return 0;
+        case WM_LBUTTONDOWN:
+        case WM_LBUTTONDBLCLK:
+            SetCapture(hwnd);
+            Mouse(lp);
+            s_bindings.Stop();
+            s_input.down = s_input.click = true;
+            Act();
+            return 0;
+        case WM_LBUTTONUP:
+            ReleaseCapture();
+            s_input.down = false;
+            Redraw();
+            return 0;
+        case WM_RBUTTONDOWN:
+            Mouse(lp);
+            s_input.rightClick = true;
+            Act();
+            return 0;
+        case WM_MOUSEWHEEL:
+            s_input.wheel += float(GET_WHEEL_DELTA_WPARAM(wp)) / WHEEL_DELTA;
+            Redraw();
+            return 0;
+        case WM_KEYDOWN:
+            if (s_bindings.Waiting())
+                return 0;
+            switch (wp)
+            {
+            case VK_UP: s_input.up = true; break;
+            case VK_DOWN: s_input.dn = true; break;
+            case VK_LEFT: s_input.left = true; break;
+            case VK_RIGHT: s_input.right = true; break;
+            case VK_RETURN:
+            case VK_SPACE:
+                if (lp & (1 << 30))
+                    return 0;   // held down: once is enough
+                s_input.ok = true;
+                break;
+            case VK_ESCAPE:
+            case VK_BACK: s_input.back = true; break;
+            case VK_PRIOR: s_input.prev = true; break;
+            case VK_NEXT: s_input.next = true; break;
+            case VK_TAB: (GetKeyState(VK_SHIFT) < 0 ? s_input.prev : s_input.next) = true; break;
+            default: return 0;
+            }
+            Act();
+            return 0;
+        case WM_TIMER:
+            if (s_testing && !s_menu.Paged())
+                s_testing = false;
+            if (s_bindings.Poll() || s_testing)
+                Redraw();
+            return 0;
+        case kLater:
+        {
+            std::unique_ptr<std::function<void()>> act(reinterpret_cast<std::function<void()>*>(lp));
+            (*act)();
+            Redraw();
+            return 0;
+        }
         case kUpdateResult:
         {
             std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lp));
-            SetWindowTextW(Item(kUpdateText), text->c_str());
-            EnableWindow(Item(kCheckUpdates), TRUE);
-            if (s_updateAvailable)
-                SetWindowTextW(Item(kCheckUpdates), L"Update now");
+            s_checking = false;
+            s_updateNote = ToUtf8(*text);
+            Redraw();
             return 0;
         }
         case WM_CLOSE:
@@ -1705,14 +1257,55 @@ namespace
         }
         return DefWindowProcW(hwnd, msg, wp, lp);
     }
+
+    // --snapshot <png> [section] [row] [page]: a picture of the menu, without opening a window
+    // (page: 1 opens the lit row's page). The GitHub build takes one of every section.
+    int Snapshot(int argc, wchar_t** argv)
+    {
+        s_canvas->Resize(1920, 1080);
+        s_menu.Go(argc > 3 ? _wtoi(argv[3]) : 0, argc > 4 ? _wtoi(argv[4]) : -1);
+        DrawMenu();
+        if (argc > 5 && _wtoi(argv[5]))
+        {
+            s_input.ok = true;
+            DrawMenu();
+            MSG msg;
+            while (PeekMessageW(&msg, s_window, kLater, kLater, PM_REMOVE))
+                DispatchMessageW(&msg);
+            DrawMenu();
+        }
+        std::vector<uint8_t> rgb;
+        rgb.reserve(1920 * 1080 * 3);
+        for (int i = 0; i < 1920 * 1080; i++)
+            for (int shift : { 16, 8, 0 })
+                rgb.push_back(uint8_t(s_canvas->Pixels()[i] >> shift));
+        int size = 0;
+        unsigned char* png = stbi_write_png_to_mem(rgb.data(), 1920 * 3, 1920, 1080, 3, &size);
+        std::ofstream out(fs::path(argv[2]), std::ios::binary);
+        out.write(reinterpret_cast<const char*>(png), size);
+        return out ? 0 : 1;
+    }
+
+    // Controllers: the same keys as above, through pad.h.
+    void StartPad()
+    {
+        launcher_pad::Host host;
+        host.window = s_window;
+        host.play = [] {
+            if (s_menu.canPlay && !s_testing)
+                Later(Play)();
+        };
+        host.section = [](int way) { PostMessageW(s_window, WM_KEYDOWN, way < 0 ? VK_PRIOR : VK_NEXT, 0); };
+        host.testing = [] { return s_testing; };
+        host.back = [] { PostMessageW(s_window, WM_KEYDOWN, VK_ESCAPE, 0); };
+        host.changed = [](bool, bool) { Redraw(); };
+        launcher_pad::Start(host);
+    }
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
 {
     SetProcessDPIAware();
-    INITCOMMONCONTROLSEX icc{ sizeof(icc), ICC_STANDARD_CLASSES | ICC_BAR_CLASSES | ICC_LISTVIEW_CLASSES };
-    InitCommonControlsEx(&icc);
-
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr, self, MAX_PATH);
     s_dir = fs::path(self).parent_path();
@@ -1721,7 +1314,6 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
     s_hddDir = s_gameDir.empty() ? s_dir / "game" / "hdd" : s_gameDir.parent_path() / "hdd";
     // First start (no wet.ini yet): resolution and anti-aliasing to suit the
     // graphics card, rather than the same for every PC.
-    std::wstring firstStartNote;
     if (!fs::exists(s_iniPath))
     {
         wet::gpu_info::Info gpu = wet::gpu_info::Query();
@@ -1730,73 +1322,58 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show)
         s_ini.Set("antialiasing", r.aa);
         s_ini.Set("filter", r.filter);
         if (gpu.found)
-            firstStartNote = L"Settings picked for " + Wide(gpu.name) + L" (" + Wide(r.tier) +
-                             L"); change them here any time.";
+            s_menu.notice = "Settings picked for " + gpu.name + " (" + r.tier + "). Change them here any time.";
     }
     s_ini.Load(s_iniPath);
-
-    HDC screen = GetDC(nullptr);
-    s_scale = GetDeviceCaps(screen, LOGPIXELSY) / 96.0;
-    ReleaseDC(nullptr, screen);
-    NONCLIENTMETRICSW ncm{ sizeof(ncm) };
-    SystemParametersInfoW(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0);
-    s_font = CreateFontIndirectW(&ncm.lfMessageFont);
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    s_canvas = std::make_unique<launcher::BitmapCanvas>(LoadArt, OtherFonts);
+    s_musicFolder = s_ini.GetString("music_folder", "");
+    UpdateMusicFolder();
+    FindMonitors();
+    UpdateStatus();
+    BuildMenu();
 
     WNDCLASSEXW wc{ sizeof(wc) };
+    wc.style = CS_DBLCLKS;
     wc.lpfnWndProc = WndProc;
     wc.hInstance = instance;
     wc.hCursor = LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = wet::theme::BgBrush();
     wc.lpszClassName = L"WetLauncher";
     wc.hIcon = LoadIconW(instance, MAKEINTRESOURCEW(1));
     RegisterClassExW(&wc);
-    WNDCLASSEXW kc = wc;
-    kc.lpfnWndProc = KeysProc;
-    kc.lpszClassName = L"WetLauncherKeys";
-    RegisterClassExW(&kc);
-    WNDCLASSEXW tc = wc;
-    tc.lpfnWndProc = ToolProc;
-    tc.lpszClassName = L"WetLauncherTool";
-    RegisterClassExW(&tc);
 
-    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    LoadBanner();
-    {
-        // Leave the banner out on screens too short for the whole window
-        // (1366x768, or 1080p laptops at 125% and up).
-        RECT work{};
-        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
-        if (s_banner && S(682 + kEffectsRow + kBannerHeight + 40) > work.bottom - work.top)
-        {
-            DeleteObject(s_banner);
-            s_banner = nullptr;
-            s_bannerHeight = 0;
-        }
-    }
-    RECT rc{ 0, 0, S(690), S(682 + kEffectsRow + s_bannerHeight) };
-    DWORD style = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
-    AdjustWindowRect(&rc, style, FALSE);
-    int w = rc.right - rc.left, h = rc.bottom - rc.top;
-    std::wstring title = L"WET Recomp " + std::wstring(WET_VERSION, WET_VERSION + std::strlen(WET_VERSION));
-    s_window = CreateWindowExW(0, wc.lpszClassName, title.c_str(), style,
-                               (GetSystemMetrics(SM_CXSCREEN) - w) / 2, (GetSystemMetrics(SM_CYSCREEN) - h) / 2, w, h,
-                               nullptr, nullptr, instance, nullptr);
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    const bool snapshot = argc > 2 && !lstrcmpW(argv[1], L"--snapshot");
+
+    // As large as reads well: 1440 x 810 at 100%, within the screen.
+    HDC screen = GetDC(nullptr);
+    const double dpi = GetDeviceCaps(screen, LOGPIXELSY) / 96.0;
+    ReleaseDC(nullptr, screen);
+    RECT work{ 0, 0, 1920, 1080 };
+    SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    const DWORD style = WS_OVERLAPPEDWINDOW;
+    RECT edge{ 0, 0, 0, 0 };
+    AdjustWindowRect(&edge, style, FALSE);
+    const int frameW = edge.right - edge.left, frameH = edge.bottom - edge.top;
+    const double room = std::min((work.right - work.left) * 0.94 - frameW, ((work.bottom - work.top) * 0.94 - frameH) * 16 / 9);
+    const int cw = int(std::min(room, 1440 * dpi)), w = cw + frameW, h = cw * 9 / 16 + frameH;
+    std::wstring title = L"WET Recompiled " + Wide(s_menu.version);
+    s_window = CreateWindowExW(0, wc.lpszClassName, title.c_str(), style, work.left + (work.right - work.left - w) / 2,
+                               work.top + (work.bottom - work.top - h) / 2, w, h, nullptr, nullptr, instance, nullptr);
+    if (snapshot)
+        return Snapshot(argc, argv);
     wet::theme::DarkTitleBar(s_window);
-    s_parent = s_window;
-    BuildControls();
-    if (!firstStartNote.empty())
-        SetWindowTextW(Item(kUpdateText), firstStartNote.c_str());
     ShowWindow(s_window, show);
-    SetFocus(Item(kPlay));
+    SetTimer(s_window, kTick, 30, nullptr);
+    StartPad();
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0))
     {
-        if (!(s_keysWindow && IsDialogMessageW(s_keysWindow, &msg)) && !IsDialogMessageW(s_window, &msg))
-        {
-            TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        TranslateMessage(&msg);
+        DispatchMessageW(&msg);
     }
+    launcher_pad::Stop();
     return 0;
 }

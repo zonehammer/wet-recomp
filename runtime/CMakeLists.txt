@@ -47,7 +47,7 @@ add_custom_command(
     COMMENT "Generating import stubs")
 
 # The renderer bridge is compiled with Xenia's settings (C++17, its include paths).
-list(FILTER WET_RUNTIME_SOURCES EXCLUDE REGEX "/src/(gpu/xenia_bridge|apu/xenia_apu_bridge)\\.cpp$")
+list(FILTER WET_RUNTIME_SOURCES EXCLUDE REGEX "/src/(gpu/xenia_bridge|gpu/f1_menu|apu/xenia_apu_bridge)\\.cpp$")
 if(WET_RENDERER)
     add_library(WetRenderer STATIC ${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/xenia_bridge.cpp
                             ${CMAKE_CURRENT_SOURCE_DIR}/src/apu/xenia_apu_bridge.cpp)
@@ -55,6 +55,7 @@ if(WET_RENDERER)
     target_include_directories(WetRenderer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${XE_TP}/stb ${WET_VERSION_INCLUDE})
     target_link_libraries(WetRenderer PUBLIC xe_gpu xe_apu)
     if(WIN32)
+        target_sources(WetRenderer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/f1_menu.cpp)   # the F1 menu
         target_link_libraries(WetRenderer PUBLIC xe_gpu_d3d12 dxguid)
         target_compile_definitions(WetRenderer PRIVATE WET_HAVE_D3D12=1)
     endif()
@@ -68,6 +69,10 @@ add_executable(WetRecomp ${WET_RUNTIME_SOURCES} ${WET_STUBS_CPP})
 if(WIN32)
     # The game's icon (launcher/wet.ico): the exe and its window (Xenia loads MAINICON).
     target_sources(WetRecomp PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/wetrecomp.rc)
+    # The F1 menu's pictures and fonts.
+    target_sources(WetRecomp PRIVATE ${CMAKE_SOURCE_DIR}/menu/menu.rc)
+    file(GLOB WET_MENU_FILES CONFIGURE_DEPENDS ${CMAKE_SOURCE_DIR}/menu/art/* ${CMAKE_SOURCE_DIR}/menu/fonts/*.ttf)
+    set_source_files_properties(${CMAKE_SOURCE_DIR}/menu/menu.rc PROPERTIES OBJECT_DEPENDS "${WET_MENU_FILES}")
     set_source_files_properties(${CMAKE_CURRENT_SOURCE_DIR}/wetrecomp.rc PROPERTIES
                                 OBJECT_DEPENDS ${CMAKE_SOURCE_DIR}/launcher/wet.ico)
 endif()

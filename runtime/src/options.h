@@ -7,6 +7,7 @@ namespace wet::options
 {
     void Load();
     void Save();
+    void ResetDefaults();   // F1: keeps key bindings, the display, resolution, anti-aliasing and scaling
     void ApplyHandheldPreset();   // F1 / launcher: settings for handheld APUs (Z1 Extreme class); resolution needs a restart
 
     // Frame rate: 30 (the game's own), 60, 120 or 144. F6 cycles through them.
@@ -54,12 +55,14 @@ namespace wet::options
     // to pad buttons by name (0 left, 1 right, 2 middle, 3 back, 4 forward).
     // Shader / pipeline cache in <hdd>/shaders (wet.ini shader_cache; restart).
     bool ShaderCache();
+    void SetShaderCache(bool v);
     // Skip draws whose shader is still compiling instead of waiting (wet.ini async_shaders).
     bool AsyncShaders();
     void SetAsyncShaders(bool v);
     // Build every cached shader before the first frame instead of in the
     // background while the game starts (wet.ini shader_preload; restart).
     bool ShaderPreload();
+    void SetShaderPreload(bool v);
     bool MouseAim();
     void SetMouseAim(bool v);
     int MouseSensitivity();

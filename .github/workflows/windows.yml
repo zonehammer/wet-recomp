@@ -108,6 +108,23 @@ jobs:
           & build\thirdparty\XenonRecomp\XenonRecomp\XenonRecomp.exe
           if ($LASTEXITCODE -ne 0) { throw "XenonRecomp.exe failed to start" }
 
+      - name: Picture the launcher
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pictures | Out-Null
+          foreach ($i in 0..7) {
+            $p = Start-Process build\runtime\WetLauncher.exe -ArgumentList '--snapshot',"$pwd\pictures\launcher-$i.png","$i",'0' -PassThru
+            if (-not $p.WaitForExit(60000)) { $p.Kill(); throw "launcher picture $i never finished" }
+            if (-not (Test-Path "pictures\launcher-$i.png")) { throw "no launcher picture $i" }
+          }
+
+      - name: Upload the pictures
+        if: matrix.toolchain == 'llvm-mingw'
+        uses: actions/upload-artifact@v4
+        with:
+          name: launcher-pictures
+          path: pictures
+
       - name: Upload WetSetup.exe
         if: matrix.toolchain == 'llvm-mingw'
         uses: actions/upload-artifact@v4
