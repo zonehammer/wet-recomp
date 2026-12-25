@@ -597,6 +597,25 @@ namespace wet::os
     void YieldThread() { std::this_thread::yield(); }
     void SleepNs(uint64_t ns) { std::this_thread::sleep_for(std::chrono::nanoseconds(ns)); }
 
+    void ShortSleep()
+    {
+#ifdef _WIN32
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+        thread_local HANDLE timer = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+        LARGE_INTEGER due;
+        due.QuadPart = -3000;   // 0.3 ms, in 100 ns
+        if (timer && SetWaitableTimer(timer, &due, 0, nullptr, nullptr, FALSE))
+            WaitForSingleObject(timer, 5);
+        else
+            SwitchToThread();
+#else
+        timespec t{ 0, 300000 };
+        nanosleep(&t, nullptr);
+#endif
+    }
+
     uint64_t MonotonicNs()
     {
         return uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(

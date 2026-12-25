@@ -58,6 +58,7 @@
 #include "xenia/gpu/d3d12/d3d12_graphics_system.h"
 #include "xenia/gpu/d3d12/pipeline_cache.h"
 #include "xenia/gpu/d3d12/wet_colour.h"
+#include "xenia/gpu/d3d12/wet_readback.h"
 #endif
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/memory.h"
@@ -325,6 +326,10 @@ namespace
             for (;;)
             {
                 uint32_t hz = std::max<uint32_t>(xe::gpu::wet_vsync_hz.load(), 60);
+                // A frame held for many refreshes must be queued while the one before
+                // is still up: look for it more often (nothing is drawn without one).
+                if (xe::ui::wet_present_interval.load() > 4)
+                    hz = std::max<uint32_t>(hz, 240);
                 next += std::chrono::microseconds(1000000 / (hz + hz / 8));
                 auto now = std::chrono::steady_clock::now();
                 if (next < now)
@@ -412,6 +417,11 @@ namespace
         xe::gpu::wet_force_aniso = wet::options::AnisotropicFiltering();
 #if WET_HAVE_D3D12
         xe::gpu::d3d12::wet_async_pipelines = wet::options::AsyncShaders();
+        // Small one-byte images the GPU writes, copied back for the CPU to read (a game
+        // that works out its exposure from one is far too bright without). Off: this
+        // game isn't known to need it. WET_READBACK_SMALL=1 turns it on for a test.
+        if (const char* v = std::getenv("WET_READBACK_SMALL"))
+            xe::gpu::d3d12::wet_readback_small = std::atoi(v);
         xe::gpu::d3d12::wet_brightness = wet::options::Brightness();
         xe::gpu::d3d12::wet_contrast = wet::options::Contrast();
         xe::gpu::d3d12::wet_gamma = wet::options::Gamma();
@@ -1714,6 +1724,8 @@ namespace wet::renderer
         xe::gpu::d3d12::wet_preload_pipelines = options::ShaderPreload();
 #endif
         xe::gpu::wet_gpu_progress = renderer_host::GpuProgress;
+        if (!std::getenv("WET_GPU_SPIN"))   // a test: the graphics thread never sleeps
+            xe::gpu::wet_long_wait_hook = [] { wet::os::ShortSleep(); };
         xe::gpu::wet_register_sync_hook = [] { renderer_host::RequestRegisterSync(); };
         s_processor = std::make_unique<xe::cpu::Processor>(s_memory.get());
         s_kernel = std::make_unique<xe::kernel::KernelState>(titleId);
@@ -1852,30 +1864,45 @@ namespace wet::renderer
         }
     }
 
-    void SetVsyncRate(uint32_t hz)
+    void SetVsync(bool on)
     {
-        xe::gpu::wet_vsync_hz = hz;
+        // Read when the swap chain is made.
+#if WET_HAVE_D3D12
+        cvars::d3d12_allow_variable_refresh_rate_and_tearing = !on;
+#endif
+        cvars::vulkan_allow_present_mode_immediate = !on;
+#if XE_PLATFORM_WIN32
+        if (!s_running || !s_window || !s_window->app)
+            return;
+        // Never while painting (the F1 menu calls this from inside a paint).
+        s_window->app->CallInUIThreadDeferred([on] {
+            if (!s_graphics || !s_window->window || !s_graphics->presenter())
+                return;
+            s_window->window->SetPresenter(nullptr);
+            s_window->window->SetPresenter(s_graphics->presenter());
+            renderer_host::Log(on ? "V-Sync: on, the swap chain was made again (no tearing)"
+                                  : "V-Sync: off, the swap chain was made again (frames shown at once)");
+        });
+#endif
+    }
+
+    void SetVsyncRate(double hz)
+    {
+        if (hz < 1)
+            hz = 1;
+        xe::gpu::wet_vsync_hz = uint32_t(hz + 0.5);
+        xe::gpu::wet_vsync_period_ns = int64_t(1e9 / hz);
         // One present per vblank (above 30 FPS): a late frame goes out at once
         // instead of waiting a whole extra vblank. WET_NO_ADAPTIVE_VBLANK=1 turns it off.
         static const bool off = std::getenv("WET_NO_ADAPTIVE_VBLANK") != nullptr;
         xe::gpu::wet_adaptive_vblank = !off && wet::options::Fps() > 30;
     }
 
-    void SetPacedRate(double fps)
-    {
-        xe::gpu::wet_vsync_period_ns = fps > 0 ? int64_t(1e9 / fps) : 0;
-        if (fps > 0)
-        {
-            char text[96];
-            std::snprintf(text, sizeof(text), "Frame rate: the game's vblank now %.3f Hz", fps);
-            wet::renderer_host::Log(text);
-        }
-    }
-
     uint32_t EarlyVblanks() { return xe::gpu::wet_early_vblanks.load(std::memory_order_relaxed); }
 
-    void SetPresentInterval(uint32_t n)
+    void SetPresentInterval(uint32_t n, double displayHz)
     {
+        xe::ui::wet_display_period_ns = displayHz > 0 ? int64_t(1e9 / displayHz) : 0;
         if (xe::ui::wet_present_interval.exchange(n) == n)
             return;
         char text[128];
@@ -1888,7 +1915,7 @@ namespace wet::renderer
 
     bool PacingBins(int what, uint32_t bins[64])
     {
-        auto& src = what ? xe::gpu::wet_flip_interval_ms : xe::gpu::wet_swap_interval_ms;
+        auto& src = what == 2 ? xe::ui::wet_shown_refreshes : what ? xe::gpu::wet_flip_interval_ms : xe::gpu::wet_swap_interval_ms;
         for (int i = 0; i < 64; i++)
             bins[i] = src[i].load(std::memory_order_relaxed);
         return true;

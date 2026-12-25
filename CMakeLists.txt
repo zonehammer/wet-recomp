@@ -1,6 +1,26 @@
 cmake_minimum_required(VERSION 3.20)
 project(WetRecomp C CXX)
 
+# A first configure that fails (no compiler found yet, say) leaves empty Release
+# flags in the cache, and every later configure keeps them: the whole runtime
+# and the GPU emulator were then built without optimisation, several times
+# slower. Put the usual flags back whenever they are missing.
+foreach(_lang C CXX)
+    if(CMAKE_${_lang}_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        set(_rel "/O2 /Ob2 /DNDEBUG")
+        set(_rwd "/Zi /O2 /Ob1 /DNDEBUG")
+    else()
+        set(_rel "-O3 -DNDEBUG")
+        set(_rwd "-O2 -g -DNDEBUG")
+    endif()
+    if(NOT CMAKE_${_lang}_FLAGS_RELEASE MATCHES "[-/]O")
+        set(CMAKE_${_lang}_FLAGS_RELEASE "${_rel}" CACHE STRING "" FORCE)
+    endif()
+    if(NOT CMAKE_${_lang}_FLAGS_RELWITHDEBINFO MATCHES "[-/]O")
+        set(CMAKE_${_lang}_FLAGS_RELWITHDEBINFO "${_rwd}" CACHE STRING "" FORCE)
+    endif()
+endforeach()
+
 # Release version (VERSION file) plus the git commit, e.g. "0.1.0 (f421997)".
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/VERSION WET_VERSION)
 string(STRIP "${WET_VERSION}" WET_VERSION)

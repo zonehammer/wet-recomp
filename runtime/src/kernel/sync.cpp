@@ -1,5 +1,6 @@
 // Events, semaphores, mutants, waits, critical sections, spinlocks, handles.
 #include "kernel.h"
+#include "../os.h"
 #include "objects.h"
 #include "os.h"
 #include "threads.h"
@@ -318,16 +319,49 @@ GUEST_IMPORT(ObIsTitleObject) { Ret(ctx, 1); }
 // ---------------------------------------------------------------------------
 namespace
 {
+    // Each section's host mutex, plus how many threads are blocked on it and a
+    // count of acquisitions. Host mutexes are not fair: a thread that leaves and
+    // enters again in a loop (Fight Night's render thread while a fight loads)
+    // can take the section back before the woken waiter runs, starving it for
+    // seconds at a time - badly under Wine/Proton (ROG Ally: fight loads took
+    // minutes). On leave, a thread with waiters behind it now gives one of them
+    // a short chance to take the section first.
+    struct Cs
+    {
+        std::recursive_mutex m;
+        std::atomic<int> waiters{ 0 };
+        std::atomic<uint32_t> taken{ 0 };
+        std::atomic<int> depth{ 0 };   // entered and not left yet
+    };
     std::mutex s_csMapLock;
-    std::unordered_map<uint32_t, std::unique_ptr<std::recursive_mutex>> s_cs;
+    std::unordered_map<uint32_t, std::unique_ptr<Cs>> s_cs;
 
-    std::recursive_mutex& CsFor(uint32_t cs)
+    Cs& CsFor(uint32_t cs)
     {
         std::lock_guard lock(s_csMapLock);
         auto& m = s_cs[cs];
         if (!m)
-            m = std::make_unique<std::recursive_mutex>();
+            m = std::make_unique<Cs>();
         return *m;
+    }
+
+    // A section made anew starts out free. Blades of Time's sound library frees one while it
+    // is still entered; the next object at that address then waited for ever on the old
+    // host mutex.
+    void CsRenew(uint32_t cs)
+    {
+        std::lock_guard lock(s_csMapLock);
+        auto& m = s_cs[cs];
+        if (m && m->depth.load() == 0)
+            return;
+        if (m)
+        {
+            static std::atomic<int> count{ 0 };
+            if (count++ < 5)
+                Log("Critical section %08X made again while still entered %d time(s): starting it afresh", cs, m->depth.load());
+            m.release();   // never destroyed: a held mutex can't be, and its holder may still leave it
+        }
+        m = std::make_unique<Cs>();
     }
 
     void CsInit(uint32_t cs, uint32_t spin)
@@ -339,7 +373,7 @@ namespace
         St32(cs + 0x10, 0xFFFFFFFF);
         St32(cs + 0x14, 0);
         St32(cs + 0x18, 0);
-        CsFor(cs);
+        CsRenew(cs);
     }
 
     void CsAcquired(uint32_t cs)
@@ -364,22 +398,29 @@ GUEST_IMPORT(RtlInitializeCriticalSectionAndSpinCount)
 GUEST_IMPORT(RtlEnterCriticalSection)
 {
     uint32_t cs = Arg(ctx, 0);
-    auto& m = CsFor(cs);
-    if (!m.try_lock())
+    auto& c = CsFor(cs);
+    if (!c.m.try_lock())
     {
         char what[64];
         std::snprintf(what, sizeof(what), "critical section %08X (owner kthread %08X)", cs, Ld32(cs + 0x18));
         WaitScope ws(what);
-        m.lock();
+        c.waiters++;
+        c.m.lock();
+        c.waiters--;
     }
+    c.taken++;
+    c.depth++;
     CsAcquired(cs);
 }
 
 GUEST_IMPORT(RtlTryEnterCriticalSection)
 {
     uint32_t cs = Arg(ctx, 0);
-    if (!CsFor(cs).try_lock())
+    auto& c = CsFor(cs);
+    if (!c.m.try_lock())
         return Ret(ctx, 0);
+    c.taken++;
+    c.depth++;
     CsAcquired(cs);
     Ret(ctx, 1);
 }
@@ -392,7 +433,15 @@ GUEST_IMPORT(RtlLeaveCriticalSection)
     St32(cs + 0x10, Ld32(cs + 0x10) - 1);
     if (rec == 0)
         St32(cs + 0x18, 0);
-    CsFor(cs).unlock();
+    auto& c = CsFor(cs);
+    uint32_t taken = c.taken.load();
+    c.depth--;
+    c.m.unlock();
+    // Hand over: let a blocked thread take the section before this one can
+    // enter again (up to ~0.5 ms, then carry on regardless).
+    if (rec == 0 && c.waiters.load() > 0)
+        for (int i = 0; i < 50 && c.taken.load() == taken && c.waiters.load() > 0; i++)
+            os::YieldThread();
 }
 
 // ---------------------------------------------------------------------------
