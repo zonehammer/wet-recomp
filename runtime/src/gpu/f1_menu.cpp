@@ -22,6 +22,9 @@
 #include <filesystem>
 #include <map>
 #ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX   // no min / max macros
+#endif
 #include <windows.h>
 #include <shellapi.h>
 #endif
